@@ -343,6 +343,15 @@ export class Monitor {
     this.bigContextWarned = new Set();
     this.ignoring = false;
     this.ignored = new Set();
+    // The conversation of the side pane in view (undefined: none known, '': a blank new chat).
+    this.hostFocus = undefined;
+  }
+
+  setHostFocus(id) {
+    const next = id === undefined || id === null ? undefined : String(id).trim();
+    if (next === this.hostFocus) return;
+    this.hostFocus = next;
+    if (this.conversations) this.onFacts?.(this.facts(this.conversations, this.now()));
   }
 
   // While on, conversations that appear are someone else's business (her own headless look at the
@@ -474,7 +483,8 @@ export class Monitor {
     // Without any view or input times, the busiest running one or the last one touched.
     const looked = c => Math.max(c.viewedAt, c.userInputAt);
     const chats = all.filter(c => !c.parentId);
-    const shown = chats.filter(looked).sort((a, b) => looked(b) - looked(a))[0]
+    const pinned = this.hostFocus ? conversations?.get(this.hostFocus) : null;
+    const shown = this.hostFocus === '' ? null : pinned || chats.filter(looked).sort((a, b) => looked(b) - looked(a))[0]
       || primary || chats.sort((a, b) => b.modifiedAt - a.modifiedAt)[0];
     const tail = primary && this.tails.get(primary.id);
     const shownTail = shown ? this.tails.get(shown.id) : null;

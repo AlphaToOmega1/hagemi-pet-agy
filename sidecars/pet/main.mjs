@@ -76,6 +76,7 @@ const panel = panelPort ? new PanelServer({
   port: panelPort,
   token: panelToken,
   onMessage: onPetMessage,
+  onDrop: client => { if (client.focusVisible) syncHostFocus(); },
   log,
   files: {
     page: panelPage,
@@ -467,9 +468,29 @@ async function chatTurn(message, from) {
   await chat.send({ text: message.text, image });
 }
 
+// Side panes say which conversation they belong to as they come into view and leave it: the
+// panel follows the one shown most recently, else the conversation picked from view times.
+function syncHostFocus() {
+  if (!panel) return;
+  let chosen = null;
+  for (const client of panel.clients.values()) {
+    if (client.host === 'desktop' || !client.focusVisible) continue;
+    if (!chosen || client.focusAt > chosen.focusAt) chosen = client;
+  }
+  monitor.setHostFocus(chosen ? chosen.focusId : undefined);
+}
+
 let greeted = false;
 function onPetMessage(message, from) {
   switch (message.type) {
+    case 'focus':
+      if (from.transport === panel && from.host !== 'desktop') {
+        from.focusId = typeof message.conversationId === 'string' ? message.conversationId.trim().slice(0, 128) : '';
+        from.focusVisible = message.visible === true;
+        if (from.focusVisible) from.focusAt = Date.now();
+        syncHostFocus();
+      }
+      break;
     case 'ready':
       if (from.transport === panel && from.host === 'desktop') {
         desktop.connected = true;

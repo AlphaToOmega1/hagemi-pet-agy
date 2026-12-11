@@ -336,6 +336,26 @@ test('the status panel follows the chat you last opened or typed in, not an agen
   assert.equal(monitor.facts().focus.id, 'old', 'switching back to a tab moves the panel with you');
 });
 
+test('the side pane in view pins the panel to its conversation', async () => {
+  const response = { trajectorySummaries: {
+    a: summary('IDLE', { stepCount: 12, annotations: { lastUserViewTime: '2026-11-03T08:10:00Z' } }),
+    b: summary('RUNNING', { stepCount: 40, annotations: { lastUserViewTime: '2026-11-03T08:50:00Z' } }),
+  } };
+  const emitted = [];
+  const monitor = new Monitor({ ls: { call: async () => response }, onEvent() {}, onFacts: f => emitted.push(f), tailFactory: () => ({ read: async () => [] }) });
+  await monitor.poll();
+  assert.equal(monitor.facts().focus.id, 'b');
+  monitor.setHostFocus('a');
+  assert.equal(monitor.facts().focus.id, 'a');
+  assert.equal(emitted.at(-1).focus.id, 'a', 'a change is pushed at once');
+  monitor.setHostFocus('');
+  assert.equal(monitor.facts().focus, null, 'a blank new chat shows no other chat');
+  monitor.setHostFocus('not-listed-yet');
+  assert.equal(monitor.facts().focus.id, 'b', 'a conversation not listed yet falls back to view times');
+  monitor.setHostFocus(undefined);
+  assert.equal(monitor.facts().focus.id, 'b');
+});
+
 test('without view or input times, the running chat is shown', async () => {
   const response = { trajectorySummaries: {
     a: summary('IDLE', { lastModifiedTime: '2026-11-03T08:30:00Z', lastUserInputTime: '' }),

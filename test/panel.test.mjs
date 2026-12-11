@@ -161,3 +161,21 @@ test('the page shows a card with actions while she floats on the desktop', () =>
   assert.match(page, /id="card"/);
   assert.match(page, /type: ?'desktop'/);
 });
+
+test('the pane reports its conversation as it comes into view', () => {
+  const page = panelPage();
+  assert.match(page, /IntersectionObserver/);
+  assert.match(page, /type: ?'focus'/);
+});
+
+test('dropping a client tells the owner once', async () => {
+  const dropped = [];
+  const { server, post } = await serve({ onDrop: client => dropped.push(client.id) });
+  try {
+    await post('/send', { client: CLIENT, message: { type: 'focus', conversationId: 'c', visible: true } });
+    const client = server.clients.get(CLIENT);
+    server.drop(client);
+    server.drop(client);
+    assert.deepEqual(dropped, [CLIENT]);
+  } finally { await server.stop(); }
+});

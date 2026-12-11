@@ -45,8 +45,8 @@ const sameToken = (provided, expected) => {
 export class PanelServer {
   // files: { page(), script(host), preload(), art(name) } returning strings, or null when missing.
   // host: 'pane' for the side pane, 'desktop' for the floating desktop window.
-  constructor({ port, token = '', host = '127.0.0.1', files, onMessage, log = () => {}, holdMs = 20000, dropAfterMs = 45000, now = Date.now }) {
-    Object.assign(this, { port, token, host, files, onMessage, log, holdMs, dropAfterMs, now });
+  constructor({ port, token = '', host = '127.0.0.1', files, onMessage, onDrop = () => {}, log = () => {}, holdMs = 20000, dropAfterMs = 45000, now = Date.now }) {
+    Object.assign(this, { port, token, host, files, onMessage, onDrop, log, holdMs, dropAfterMs, now });
     this.instance = randomUUID();
     this.clients = new Map();
   }
@@ -155,10 +155,11 @@ export class PanelServer {
   get count() { return this.clients.size; }
 
   drop(client) {
+    if (!this.clients.delete(client.id)) return;
     client.closed = true;
     client.ready = false;
     client.waiter?.([]);
-    this.clients.delete(client.id);
+    this.onDrop(client);
   }
 
   // A closed pane stops polling; forget it rather than queue for it forever.
@@ -316,6 +317,26 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
     });
     const preload = document.createElement('script');
     preload.src = withToken('/preload.js');
+    // Each conversation gets its own pane, and the app keeps them alive while you switch tabs. The
+    // host tells a pane its conversation only once, so a pane reports it whenever it comes into
+    // view (and when it leaves): the one on screen is the tab you are looking at.
+    const chatId = () => String((window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '').trim().slice(0, 128);
+    let intersecting = null, shown = null;
+    const report = force => {
+      const visible = !document.hidden && innerWidth > 0 && innerHeight > 0 && intersecting !== false;
+      if (visible === shown && !(force && visible)) return;
+      shown = visible;
+      post('/send', { client, message: { type: 'focus', conversationId: chatId(), visible } }).catch(() => {});
+    };
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(entries => { intersecting = entries[entries.length - 1].isIntersecting; report(); }).observe(document.documentElement);
+    }
+    window.addEventListener('resize', () => report());
+    document.addEventListener('visibilitychange', () => report());
+    // Using a pane says it is the one in view, even beside another (a split view).
+    window.addEventListener('focus', () => report(true));
+    window.addEventListener('pointerdown', () => report(true), true);
+    preload.onload = preload.onerror = () => report(true);
     document.head.appendChild(preload);
   }
   const script = document.createElement('script');
