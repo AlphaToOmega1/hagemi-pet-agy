@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { diffConversations, Monitor, parseConversations, StepTail, toolCategory } from '../sidecars/pet/lib/monitor.mjs';
+import { diffConversations, findPendingCompaction, Monitor, parseConversations, StepTail, toolCategory } from '../sidecars/pet/lib/monitor.mjs';
 
 const summary = (status, extra = {}) => ({
   status: `CASCADE_RUN_STATUS_${status}`, stepCount: 3, lastModifiedTime: '2026-11-03T08:00:00Z', lastUserInputTime: '2026-11-03T08:00:00Z',
@@ -304,7 +304,7 @@ test('waiting on the user shows up in the facts', async () => {
   assert.equal(monitor.facts().waiting, true);
 });
 
-test('the status panel follows the running chat, else the one you last looked at', async () => {
+test('the status panel follows the chat you last opened or typed in, not an agent running elsewhere', async () => {
   const at = time => `2026-11-03T08:${time}:00Z`;
   const responses = [
     { trajectorySummaries: {
@@ -314,14 +314,36 @@ test('the status panel follows the running chat, else the one you last looked at
     } },
     { trajectorySummaries: {
       old: summary('IDLE', { stepCount: 40, lastModifiedTime: at('10'), annotations: { title: 'old', lastUserViewTime: at('50') } }),
-      recent: summary('RUNNING', { stepCount: 14, lastModifiedTime: at('21'), lastUserInputStepIndex: 9 }),
+      recent: summary('RUNNING', { stepCount: 14, lastModifiedTime: at('55'), lastUserInputStepIndex: 9 }),
+    } },
+    { trajectorySummaries: {
+      old: summary('IDLE', { stepCount: 40, lastModifiedTime: at('10'), annotations: { title: 'old', lastUserViewTime: at('50') } }),
+      recent: summary('RUNNING', { stepCount: 14, lastModifiedTime: at('56'), lastUserInputTime: at('56'), lastUserInputStepIndex: 9 }),
+    } },
+    { trajectorySummaries: {
+      old: summary('IDLE', { stepCount: 40, lastModifiedTime: at('10'), annotations: { title: 'old', lastUserViewTime: at('58') } }),
+      recent: summary('RUNNING', { stepCount: 15, lastModifiedTime: at('59'), lastUserInputTime: at('56'), lastUserInputStepIndex: 9 }),
     } },
   ];
   const monitor = new Monitor({ ls: { call: async () => responses.shift() }, onEvent() {}, tailFactory: () => ({ read: async () => [] }) });
   await monitor.poll();
   assert.deepEqual(monitor.facts().focus, { id: 'old', steps: 40, turnSteps: 9, running: false }, 'viewed after the other one changed, subagents never count');
   await monitor.poll();
-  assert.deepEqual(monitor.facts().focus, { id: 'recent', steps: 14, turnSteps: 4, running: true });
+  assert.equal(monitor.facts().focus.id, 'old', 'an agent working in another tab does not take the panel');
+  await monitor.poll();
+  assert.deepEqual(monitor.facts().focus, { id: 'recent', steps: 14, turnSteps: 4, running: true }, 'typing in a tab means you are looking at it');
+  await monitor.poll();
+  assert.equal(monitor.facts().focus.id, 'old', 'switching back to a tab moves the panel with you');
+});
+
+test('without view or input times, the running chat is shown', async () => {
+  const response = { trajectorySummaries: {
+    a: summary('IDLE', { lastModifiedTime: '2026-11-03T08:30:00Z', lastUserInputTime: '' }),
+    b: summary('RUNNING', { lastModifiedTime: '2026-11-03T08:10:00Z', lastUserInputTime: '' }),
+  } };
+  const monitor = new Monitor({ ls: { call: async () => response }, onEvent() {}, tailFactory: () => ({ read: async () => [] }) });
+  await monitor.poll();
+  assert.equal(monitor.facts().focus.id, 'b');
 });
 
 test('no conversations, no focus', async () => {
@@ -515,4 +537,39 @@ test('a look that starts and ends between two polls is still ignored', async () 
   assert.equal(monitor.facts().running, 0, 'the quick look and the named one are both left out');
   await monitor.poll();
   assert.equal(monitor.facts().running, 1, 'after one more poll, new conversations count again');
+});
+
+test('StepTail tracks pending full compaction and clears it on the next planner response', async () => {
+  const steps = [
+    userStep('hello'),
+    plannerStep({ response: 'hi' }),
+    apiStep('CHECKPOINT', { checkpoint: { checkpointIndex: 0, intentOnly: true, userIntent: 'intent only' } }),
+  ];
+  const { ls } = fakeStepServer({ a: steps });
+  const tail = new StepTail(ls, 'a', { since: 0 });
+  await tail.read();
+  assert.equal(tail.compaction, null, 'intent-only checkpoints do not count as context compaction');
+
+  steps.push(apiStep('CHECKPOINT', {
+    checkpoint: { checkpointIndex: 1, sessionSummary: 's'.repeat(400) },
+    metadata: { createdAt: '2026-11-03T08:01:00Z', retryInfos: [{ usage: { outputTokens: '5000', thinkingOutputTokens: '1200' } }] },
+  }));
+  await tail.read();
+  assert.deepEqual(tail.compaction, { stepIndex: 3, checkpointIndex: 1, summaryTokens: 3800, postTokens: 0 });
+
+  steps.push(userStep('next question'));
+  await tail.read();
+  assert.ok(tail.compaction.postTokens > 0, 'steps after compaction add to the post-compaction estimate');
+
+  steps.push(plannerStep({ response: 'answered' }));
+  await tail.read();
+  assert.equal(tail.compaction, null, 'the next planner response clears pending compaction');
+});
+
+test('findPendingCompaction ignores compactions already followed by a planner reply', () => {
+  const ck = apiStep('CHECKPOINT', { checkpoint: { checkpointIndex: 2, sessionSummary: 'x'.repeat(800) } });
+  assert.deepEqual(findPendingCompaction([userStep('a'), ck], 10), {
+    stepIndex: 11, checkpointIndex: 2, summaryTokens: 200, postTokens: 0,
+  });
+  assert.equal(findPendingCompaction([userStep('a'), ck, plannerStep({ response: 'done' })], 10), null);
 });

@@ -113,6 +113,79 @@ function isCompactInput(userInput, text) {
   return COMPACT_COMMAND.test(text);
 }
 
+export function isFullCompaction(step) {
+  if (stepType(step?.type) !== 'CHECKPOINT') return false;
+  const status = stepStatus(step?.status);
+  if (status && status !== 'DONE') return false;
+  return step?.checkpoint?.intentOnly !== true;
+}
+
+// Tokens in a compaction summary: prefers the checkpoint step's own model usage (excluding
+// thinking tokens), otherwise estimates from the checkpoint's summary text.
+export function checkpointSummaryTokens(step) {
+  const retries = Array.isArray(step?.metadata?.retryInfos) ? step.metadata.retryInfos : [];
+  for (let i = retries.length - 1; i >= 0; i--) {
+    const usage = retries[i]?.usage;
+    if (!usage) continue;
+    const resp = Number(usage.responseOutputTokens) || Number(usage.responseTokens) || 0;
+    if (resp > 0) return resp;
+    const out = Number(usage.outputTokens) || 0, thinking = Number(usage.thinkingOutputTokens) || 0;
+    if (out > thinking) return out - thinking;
+    if (out > 0) return out;
+  }
+  const ck = step?.checkpoint;
+  if (!ck || typeof ck !== 'object') return 0;
+  let bytes = 0;
+  for (const key of ['userIntent', 'sessionSummary', 'codebaseSummary', 'summary']) {
+    if (typeof ck[key] === 'string') bytes += Buffer.byteLength(ck[key], 'utf8');
+  }
+  return bytes > 0 ? Math.max(1, Math.floor(bytes / 4)) : 0;
+}
+
+export function estimateStepTokens(step) {
+  const type = stepType(step?.type);
+  if (type === 'USER_INPUT') {
+    const text = userInputText(step.userInput);
+    return text ? Math.max(1, Math.floor(Buffer.byteLength(text, 'utf8') / 4)) : 0;
+  }
+  if (type === 'PLANNER_RESPONSE') {
+    const out = Number(step?.metadata?.modelUsage?.outputTokens) || 0;
+    if (out > 0) return out;
+    const text = step.plannerResponse?.modifiedResponse || step.plannerResponse?.response;
+    return text ? Math.max(1, Math.floor(Buffer.byteLength(String(text), 'utf8') / 4)) : 0;
+  }
+  if (type === 'CHECKPOINT') return 0;
+  const out = Number(step?.metadata?.toolCallOutputTokens) || 0;
+  if (out > 0) return out;
+  const args = step?.metadata?.toolCall?.argumentsJson;
+  return typeof args === 'string' && args ? Math.max(1, Math.floor(Buffer.byteLength(args, 'utf8') / 4)) : 0;
+}
+
+// Pure: returns compaction state when a tail ends with a completed full CHECKPOINT and no later
+// completed PLANNER_RESPONSE, else null. Matches agy /context's post-compaction check.
+export function findPendingCompaction(steps, baseOffset = 0) {
+  if (!Array.isArray(steps) || !steps.length) return null;
+  let lastCk = -1;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (isFullCompaction(steps[i])) { lastCk = i; break; }
+  }
+  if (lastCk < 0) return null;
+  let postTokens = 0;
+  for (let i = lastCk + 1; i < steps.length; i++) {
+    const step = steps[i];
+    const status = stepStatus(step?.status);
+    const done = !status || status === 'DONE';
+    if (stepType(step?.type) === 'PLANNER_RESPONSE' && done) return null;
+    if (done) postTokens += estimateStepTokens(step);
+  }
+  const step = steps[lastCk];
+  const rawIdx = step?.checkpoint?.checkpointIndex;
+  const checkpointIndex = rawIdx != null && rawIdx !== '' && Number.isFinite(Number(rawIdx)) ? Number(rawIdx) : null;
+  const rawStepIdx = step?.stepIndex;
+  const stepIndex = rawStepIdx != null && rawStepIdx !== '' && Number.isFinite(Number(rawStepIdx)) ? Number(rawStepIdx) : baseOffset + lastCk;
+  return { stepIndex, checkpointIndex, summaryTokens: checkpointSummaryTokens(step), postTokens };
+}
+
 export class StepTail {
   // since: on the first read, steps older than this are context and report nothing.
   constructor(ls, id, { offset = 0, since = Infinity, onError, onSuccess } = {}) {
@@ -133,6 +206,8 @@ export class StepTail {
     this.lastAgentText = '';
     // Compaction in the current turn: reported once, whether /compact or the agent started it.
     this.turnCompacted = false;
+    // Latest full compaction with no subsequent planner response yet; cleared on the next reply.
+    this.compaction = null;
     this.lastStepAt = 0;
     this.errored = false;
   }
@@ -145,6 +220,7 @@ export class StepTail {
         this.offset = Math.max(0, stepCount - TAIL_STEPS);
         this.seen.clear();
         this.primed = false;
+        this.compaction = null;
         this.since = rewindSince;
       }
       this.lastKnownSteps = stepCount;
@@ -173,7 +249,7 @@ export class StepTail {
       if (!isFinal(step?.status)) continue;
       this.seen.add(index);
       const stepAt = Date.parse(step.metadata?.createdAt || '') || 0;
-      for (const event of this.ingest(step)) if (!first || stepAt >= this.since) events.push(event);
+      for (const event of this.ingest(step, index)) if (!first || stepAt >= this.since) events.push(event);
     }
     const end = base + steps.length;
     const floor = end - MAX_PENDING_LAG;
@@ -188,10 +264,11 @@ export class StepTail {
     return events;
   }
 
-  ingest(step) {
+  ingest(step, index = null) {
     const events = [];
     const type = stepType(step?.type);
     const status = stepStatus(step?.status);
+    const done = !status || status === 'DONE';
     this.lastStepAt = Date.parse(step?.metadata?.createdAt || '') || Date.now();
     if (type === 'USER_INPUT') {
       const text = userInputText(step.userInput);
@@ -203,12 +280,22 @@ export class StepTail {
       if (isCompactInput(step.userInput, text)) {
         this.turnCompacted = true;
         events.push({ type: 'compact', phase: 'start' });
+      } else if (this.compaction && done) {
+        this.compaction.postTokens += estimateStepTokens(step);
       }
     } else if (type === 'CHECKPOINT') {
       // Written when compaction is done. The /compact that started it already said so.
-      if (!this.turnCompacted) events.push({ type: 'compact', phase: 'auto' });
-      this.turnCompacted = true;
+      if (isFullCompaction(step)) {
+        if (!this.turnCompacted) events.push({ type: 'compact', phase: 'auto' });
+        this.turnCompacted = true;
+        const rawIdx = step?.checkpoint?.checkpointIndex;
+        const checkpointIndex = rawIdx != null && rawIdx !== '' && Number.isFinite(Number(rawIdx)) ? Number(rawIdx) : null;
+        const rawStepIdx = step?.stepIndex;
+        const stepIndex = rawStepIdx != null && rawStepIdx !== '' && Number.isFinite(Number(rawStepIdx)) ? Number(rawStepIdx) : index;
+        this.compaction = { stepIndex, checkpointIndex, summaryTokens: checkpointSummaryTokens(step), postTokens: 0 };
+      }
     } else if (type === 'PLANNER_RESPONSE') {
+      if (done) this.compaction = null;
       // inputTokens is only the part the cache missed; the context is that plus what it hit.
       const usage = step.metadata?.modelUsage;
       const context = (Number(usage?.inputTokens) || 0) + (Number(usage?.cacheReadTokens) || 0);
@@ -223,6 +310,8 @@ export class StepTail {
           events.push({ type: 'tool', name: call.name, category });
         }
       }
+    } else if (this.compaction && done) {
+      this.compaction.postTokens += estimateStepTokens(step);
     }
     if (status === 'ERROR' || (type === 'ERROR_MESSAGE' && status !== 'CLEARED')) {
       this.errors++;
@@ -379,9 +468,16 @@ export class Monitor {
     const subagents = all.filter(c => c.status === 'running' && c.parentId);
     if (!roots.length && !subagents.length) this.category = null;
     const primary = roots.slice().sort((a, b) => b.modifiedAt - a.modifiedAt)[0];
-    // The conversation her status panel describes: the busiest one, else the last one you touched.
-    const shown = primary || all.filter(c => !c.parentId).sort((a, b) => Math.max(b.modifiedAt, b.viewedAt) - Math.max(a.modifiedAt, a.viewedAt))[0];
+    // The conversation her status panel describes: the tab you last opened or typed in. The side
+    // pane is told the open conversation only once, when it loads, so it cannot follow tab switches;
+    // the app's view time does. An agent working in another tab does not take the panel over.
+    // Without any view or input times, the busiest running one or the last one touched.
+    const looked = c => Math.max(c.viewedAt, c.userInputAt);
+    const chats = all.filter(c => !c.parentId);
+    const shown = chats.filter(looked).sort((a, b) => looked(b) - looked(a))[0]
+      || primary || chats.sort((a, b) => b.modifiedAt - a.modifiedAt)[0];
     const tail = primary && this.tails.get(primary.id);
+    const shownTail = shown ? this.tails.get(shown.id) : null;
     const longestRun = roots.reduce((longest, c) => Math.max(longest, now - (this.starts.get(c.id) || now)), 0);
     // Quiet tail while a turn is live: the model is thinking rather than using a tool.
     const stale = now - this.categoryAt > 12000;
@@ -394,7 +490,10 @@ export class Monitor {
       lastTool: tail?.lastTool || null,
       toolCount: tail?.toolCount || 0,
       contextTokens: tail?.contextTokens || 0,
-      focus: shown ? { id: shown.id, steps: shown.steps, turnSteps: Math.max(0, shown.steps - shown.userInputStep - 1), running: shown.status === 'running' } : null,
+      focus: shown ? {
+        id: shown.id, steps: shown.steps, turnSteps: Math.max(0, shown.steps - shown.userInputStep - 1), running: shown.status === 'running',
+        ...(shownTail?.compaction ? { compaction: { ...shownTail.compaction } } : {}),
+      } : null,
       longestRunMs: longestRun,
       idleMs: roots.length || subagents.length ? 0 : now - this.lastActivityAt,
       userText: tail?.lastUserText || '',

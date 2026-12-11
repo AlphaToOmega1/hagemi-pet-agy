@@ -37,7 +37,7 @@ const settings = new SettingsStore(join(dataDir, 'settings.json'));
 const budget = new Budget(join(dataDir, 'budget.json'));
 const ls = new LanguageServer();
 const models = new ModelResolver(ls);
-const stats = new SessionStats({ ls });
+const stats = new SessionStats({ ls, checkCompaction: true });
 // Models resting after a failure, shared so a model that just failed a chat is not asked for a comment.
 const cooldowns = new Map();
 
