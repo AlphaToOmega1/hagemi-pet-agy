@@ -7,7 +7,7 @@ HAGEMI.css = `
 .hit:active { cursor: grabbing; }
 
 .bubble {
-  position: fixed; left: 0; top: 0; max-width: calc(248px * var(--bubble-scale, 1)); min-width: 40px;
+  position: fixed; left: 0; top: 0; box-sizing: border-box; max-width: min(calc(248px * var(--bubble-scale, 1)), calc(100vw - 16px)); min-width: 40px;
   padding: calc(9px * var(--bubble-scale, 1)) calc(13px * var(--bubble-scale, 1)) calc(10px * var(--bubble-scale, 1));
   background: #fffdfb; color: #2a1b3d; border: 2px solid #a78bfa; border-radius: calc(15px * var(--bubble-scale, 1));
   font: 500 calc(13px * var(--bubble-scale, 1))/1.5 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
@@ -123,10 +123,12 @@ HAGEMI.css = `
 .slider-val { font-size: 13px; font-variant-numeric: tabular-nums; color: #3b2d56; }
 .slider-default { border: 0; background: none; padding: 2px 4px; font: inherit; font-size: 12.5px; color: #5b4b7a; cursor: pointer; border-radius: 5px; }
 .slider-default:hover { background: #ede9fe; color: #2a1b3d; }
+.slider-default:focus-visible { outline: 2px solid #8b5cf6; outline-offset: 1px; }
 .slider-track {
   -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px; outline: none; cursor: pointer;
   background: linear-gradient(to right, #9370c7 0%, #9370c7 var(--pct, 50%), #e2d6f6 var(--pct, 50%), #e2d6f6 100%);
 }
+.slider-track:focus-visible { outline: 2px solid #8b5cf6; outline-offset: 2px; }
 .slider-track::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #9370c7; border: none;
   box-shadow: 0 1px 4px rgba(88, 48, 142, 0.35); cursor: pointer; transition: transform 0.12s ease;
@@ -148,6 +150,9 @@ HAGEMI.css = `
 .balance-row { display: flex; align-items: center; gap: 7px; font-size: 12px; }
 .balance-row .label { color: #52407a; }
 .balance-row .meter { background: #ece6fc; }
+.balance-row .fill { background: #8b5cf6; }
+.balance-row .fill[data-tone="warn"] { background: #ea580c; }
+.balance-row .fill[data-tone="bad"] { background: #e11d48; }
 .balance-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .balance-meta { font-size: 11px; color: #6b5b95; }
 .panel-note { color: #6b5b95; }

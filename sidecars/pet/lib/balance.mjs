@@ -3,7 +3,13 @@
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export function normalizeBaseUrl(raw) {
+const finiteNumber = value => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+};
+
+export function normalizeBaseUrl(raw, { keepQuery = false } = {}) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -11,7 +17,7 @@ export function normalizeBaseUrl(raw) {
     const url = new URL(trimmed);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     const cleanPath = url.pathname.replace(/\/+$/, '');
-    return `${url.origin}${cleanPath}`;
+    return `${url.origin}${cleanPath}${keepQuery ? url.search : ''}`;
   } catch {
     return null;
   }
@@ -44,28 +50,29 @@ export function formatMoney(amount, currency = '$') {
   return `${currency || ''}${num.toFixed(2)}`;
 }
 
-export function parseDeepSeekBalance(json) {
+export function parseDeepSeekBalance(json, preferredCurrency = '') {
   const infos = json?.balance_infos;
   if (!Array.isArray(infos) || !infos.length) return null;
-  const preferred = infos.find(item => item?.currency === 'CNY') || infos[0];
-  const amount = Number(preferred?.total_balance);
-  if (!Number.isFinite(amount)) return null;
-  const rawCur = String(preferred?.currency || '').toUpperCase();
+  const target = preferredCurrency === '$' ? 'USD' : preferredCurrency === '¥' ? 'CNY' : String(preferredCurrency || '').toUpperCase();
+  const valid = infos.map(item => ({ item, amount: finiteNumber(item?.total_balance) })).filter(entry => entry.amount !== null);
+  if (!valid.length) return null;
+  const pick = (target && valid.find(e => String(e.item?.currency || '').toUpperCase() === target && e.amount > 0))
+    || valid.find(e => String(e.item?.currency || '').toUpperCase() === 'CNY' && e.amount > 0)
+    || valid.find(e => e.amount > 0)
+    || valid.find(e => String(e.item?.currency || '').toUpperCase() === 'CNY')
+    || valid[0];
+  const rawCur = String(pick.item?.currency || '').toUpperCase();
   const currency = rawCur === 'CNY' ? '¥' : rawCur === 'USD' ? '$' : rawCur;
-  return { amount, currency, isAvailable: json?.is_available !== false };
+  return { amount: pick.amount, currency, isAvailable: json?.is_available !== false };
 }
 
 export function parseCreditGrants(json) {
   if (!json || typeof json !== 'object') return null;
-  if (json.total_available !== undefined) {
-    const avail = Number(json.total_available);
-    if (Number.isFinite(avail)) return avail;
-  }
-  if (json.total_granted !== undefined && json.total_used !== undefined) {
-    const granted = Number(json.total_granted);
-    const used = Number(json.total_used);
-    if (Number.isFinite(granted) && Number.isFinite(used)) return granted - used;
-  }
+  const avail = finiteNumber(json.total_available);
+  if (avail !== null) return avail;
+  const granted = finiteNumber(json.total_granted);
+  const used = finiteNumber(json.total_used);
+  if (granted !== null && used !== null) return granted - used;
   return null;
 }
 
@@ -86,14 +93,13 @@ function monthRange(now) {
   };
 }
 
-function safeErrorCode(err, apiKey) {
-  const msg = String(err?.message || err || 'network_error');
+function safeErrorCode(err) {
+  const msg = String(err?.message || err || '');
   if (err?.name === 'TimeoutError' || /timeout|aborted/i.test(msg)) return 'timeout';
-  if (apiKey && msg.includes(apiKey)) return 'network_error';
   return 'network_error';
 }
 
-async function fetchJson(url, headers, fetchFn, apiKey) {
+async function fetchJson(url, headers, fetchFn) {
   try {
     const res = await fetchFn(url, {
       method: 'GET',
@@ -108,24 +114,25 @@ async function fetchJson(url, headers, fetchFn, apiKey) {
       return { ok: false, status: res.status, error: 'parse_error', json: null };
     }
   } catch (err) {
-    return { ok: false, status: 0, error: safeErrorCode(err, apiKey), json: null };
+    return { ok: false, status: 0, error: safeErrorCode(err), json: null };
   }
 }
 
 export async function fetchThirdPartyBalance(config = {}, { fetchFn = fetch, now = Date.now() } = {}) {
   const label = (typeof config.label === 'string' && config.label.trim()) ? config.label.trim() : 'API';
   const fallbackCurrency = typeof config.currency === 'string' ? config.currency : '¥';
-  const baseUrl = normalizeBaseUrl(config.baseUrl);
-  if (!baseUrl) {
+  const provider = config.provider || 'auto';
+  const baseUrl = normalizeBaseUrl(config.baseUrl, { keepQuery: false });
+  const customUrl = normalizeBaseUrl(config.baseUrl, { keepQuery: true });
+  if (!baseUrl || !customUrl) {
     return { ok: false, label, display: '', amount: null, currency: fallbackCurrency, detail: '', error: 'invalid_url', updatedAt: now };
   }
 
-  const provider = config.provider || 'auto';
   const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : '';
   let effective = provider;
   if (effective === 'auto') {
     const host = new URL(baseUrl).hostname.toLowerCase();
-    if (host.includes('deepseek.com')) effective = 'deepseek';
+    if (host === 'deepseek.com' || host.endsWith('.deepseek.com')) effective = 'deepseek';
     else if (typeof config.jsonPath === 'string' && config.jsonPath.trim()) effective = 'custom_json';
     else effective = 'auto_probe';
   }
@@ -138,9 +145,10 @@ export async function fetchThirdPartyBalance(config = {}, { fetchFn = fetch, now
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
   const tryDeepSeek = async () => {
-    const res = await fetchJson(joinApiPath(baseUrl, '/user/balance'), headers, fetchFn, apiKey);
+    const root = baseUrl.replace(/\/v1$/i, '');
+    const res = await fetchJson(`${root}/user/balance`, headers, fetchFn);
     if (!res.ok) return { ok: false, error: res.error };
-    const parsed = parseDeepSeekBalance(res.json);
+    const parsed = parseDeepSeekBalance(res.json, fallbackCurrency);
     if (!parsed) return { ok: false, error: 'parse_error' };
     const cur = parsed.currency || fallbackCurrency;
     return {
@@ -153,7 +161,7 @@ export async function fetchThirdPartyBalance(config = {}, { fetchFn = fetch, now
   };
 
   const tryOpenAiBilling = async () => {
-    const grantsRes = await fetchJson(joinApiPath(baseUrl, '/v1/dashboard/billing/credit_grants'), headers, fetchFn, apiKey);
+    const grantsRes = await fetchJson(joinApiPath(baseUrl, '/v1/dashboard/billing/credit_grants'), headers, fetchFn);
     if (grantsRes.ok) {
       const amount = parseCreditGrants(grantsRes.json);
       if (amount !== null) {
@@ -166,19 +174,18 @@ export async function fetchThirdPartyBalance(config = {}, { fetchFn = fetch, now
         };
       }
     }
-    const subRes = await fetchJson(joinApiPath(baseUrl, '/v1/dashboard/billing/subscription'), headers, fetchFn, apiKey);
-    if (!subRes.ok) return { ok: false, error: grantsRes.error || subRes.error, status: subRes.status };
-    const limit = Number(subRes.json?.hard_limit_usd ?? subRes.json?.system_hard_limit_usd);
-    if (!Number.isFinite(limit)) return { ok: false, error: 'parse_error' };
+    const subRes = await fetchJson(joinApiPath(baseUrl, '/v1/dashboard/billing/subscription'), headers, fetchFn);
+    if (!subRes.ok) return { ok: false, error: subRes.error || grantsRes.error, status: subRes.status };
+    const limit = finiteNumber(subRes.json?.hard_limit_usd) ?? finiteNumber(subRes.json?.system_hard_limit_usd);
+    if (limit === null) return { ok: false, error: 'parse_error' };
     const { startDate, endDate } = monthRange(now);
     const usageRes = await fetchJson(
       joinApiPath(baseUrl, `/v1/dashboard/billing/usage?start_date=${startDate}&end_date=${endDate}`),
       headers,
       fetchFn,
-      apiKey,
     );
-    const usedCents = Number(usageRes.json?.total_usage);
-    const usedUsd = usageRes.ok && Number.isFinite(usedCents) ? usedCents / 100 : 0;
+    const usedCents = finiteNumber(usageRes.json?.total_usage);
+    const usedUsd = usageRes.ok && usedCents !== null ? usedCents / 100 : 0;
     const amount = Math.max(0, limit - usedUsd);
     return {
       ok: true,
@@ -193,13 +200,13 @@ export async function fetchThirdPartyBalance(config = {}, { fetchFn = fetch, now
   if (effective === 'deepseek') {
     result = await tryDeepSeek();
   } else if (effective === 'custom_json') {
-    const res = await fetchJson(baseUrl, headers, fetchFn, apiKey);
+    const res = await fetchJson(customUrl, headers, fetchFn);
     if (!res.ok) {
       result = { ok: false, error: res.error };
     } else {
       const val = extractByPath(res.json, config.jsonPath);
-      const amount = Number(val);
-      if (val === undefined || val === null || val === '' || !Number.isFinite(amount)) {
+      const amount = finiteNumber(val);
+      if (amount === null) {
         result = { ok: false, error: 'parse_error' };
       } else {
         result = {

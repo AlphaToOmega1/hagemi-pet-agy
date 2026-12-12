@@ -292,7 +292,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function placeBubble() {
     const width = bubble.offsetWidth, height = bubble.offsetHeight;
     const headX = docked === 'left' ? x + spriteW * 0.26 : docked === 'right' ? x - spriteW * 0.26 : x, top = y - spriteH * 0.52;
-    let left = clamp(headX - width / 2, 8, viewW() - width - 8), topPx = top - height - 4, side = 'above';
+    let left = clamp(headX - width / 2, 8, Math.max(8, viewW() - width - 8)), topPx = top - height - 4, side = 'above';
     if (topPx < 6) {
       const roomRight = viewW() - (x + spriteW * 0.5);
       if (roomRight > width + 12) { left = x + spriteW * 0.46; side = 'right'; } else { left = Math.max(8, x - spriteW * 0.46 - width); side = 'left'; }
@@ -415,6 +415,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat(), { lead: true });
     item('🗨️', t('talk', 'Say something'), () => send({ type: 'talk' }));
     item('🤚', t('pat', 'Pat her head'), () => petted());
+    item('💰', t('check_balance', 'Check quota & balance…'), () => openBalancePanel(true));
     divider();
     segments('🌐', [['en', 'EN'], ['zhs', '中文'], ['auto', t('language_auto_short', 'Auto')]], settings.language, value => patch({ language: value }));
     const menuSliders = make('div', 'menu-sliders', menu);
@@ -449,7 +450,6 @@ HAGEMI.boot = async function boot(send, options = {}) {
     });
     menuBubbleSlider = mBubble.range;
     menuBubbleVal = mBubble.valEl;
-    item('\u{1F4B0}', (ui.check_balance || 'Check quota & balance').replace(/^\p{Extended_Pictographic}\s*/u, ''), () => openBalancePanel(true));
     divider();
     const float = floatAction();
     if (float) item(float.icon, float.label, float.run);
@@ -526,10 +526,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function placeDialog(el) {
     const width = el.offsetWidth, height = el.offsetHeight;
     const left = x + spriteW * 0.5 + width + 10 < viewW() ? x + spriteW * 0.5 : Math.max(8, x - spriteW * 0.5 - width);
-    el.style.transform = `translate3d(${clamp(left, 8, viewW() - width - 8)}px, ${clamp(y - height / 2, 8, Math.max(8, viewH() - height - 8))}px, 0)`;
+    el.style.transform = `translate3d(${clamp(left, 8, Math.max(8, viewW() - width - 8))}px, ${clamp(y - height / 2, 8, Math.max(8, viewH() - height - 8))}px, 0)`;
   }
 
-  function openBalancePanel(speak = false) {
+  function openBalancePanel(speak = false, { test = false } = {}) {
     closeMenu();
     closePanel();
     closeChat();
@@ -538,7 +538,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     renderBalancePanel();
     placeDialog(balancePanel);
     syncDesktop();
-    send({ type: 'query_balance', speak });
+    send({ type: 'query_balance', speak, test });
   }
   function closeBalancePanel() { if (balancePanel.classList.contains('show')) { balancePanel.classList.remove('show'); syncDesktop(); } }
   for (const type of ['keydown', 'keyup', 'keypress']) listen(balancePanel, type, event => { event.stopPropagation(); if (event.key === 'Escape') closeBalancePanel(); });
@@ -792,25 +792,6 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
 
     // AI
-    section(ui.section_balance || 'Third-party balance');
-    field(ui.balance_enabled || 'Enable balance query', check(bal.enabled, value => patch({ balance: { enabled: value } })));
-    field(ui.balance_provider || 'Provider', select(bal.provider || 'auto', [
-      ['auto', ui.balance_provider_auto || 'Auto'],
-      ['deepseek', ui.balance_provider_deepseek || 'DeepSeek'],
-      ['openai_billing', ui.balance_provider_openai || 'OpenAI / OneAPI'],
-      ['custom_json', ui.balance_provider_custom || 'Custom JSON'],
-    ], value => patch({ balance: { provider: value } })));
-    field(ui.balance_label || 'Display name', textInput(bal.label, { placeholder: 'API', maxLength: 24, onChange: value => patch({ balance: { label: value } }) }));
-    field(ui.balance_baseUrl || 'Base URL', textInput(bal.baseUrl, { placeholder: 'https://api.deepseek.com', maxLength: 300, onChange: value => patch({ balance: { baseUrl: value } }) }));
-    field(ui.balance_apiKey || 'API Key', textInput(bal.apiKey, { placeholder: 'sk-...', secret: true, maxLength: 300, onChange: value => patch({ balance: { apiKey: value } }) }));
-    field(ui.balance_currency || 'Currency', textInput(bal.currency, { placeholder: '¥', maxLength: 6, onChange: value => patch({ balance: { currency: value } }) }));
-    field(ui.balance_jsonPath || 'JSON path', textInput(bal.jsonPath, { placeholder: 'data.balance', maxLength: 120, onChange: value => patch({ balance: { jsonPath: value } }) }));
-    field(ui.balance_pollIntervalMin || 'Refresh interval (min)', number(bal.pollIntervalMin ?? 15, 1, 1440, value => patch({ balance: { pollIntervalMin: value } })));
-    const testBalBtn = make('button', 'update-button', into);
-    testBalBtn.type = 'button';
-    testBalBtn.textContent = ui.balance_test || 'Test & refresh now';
-    testBalBtn.addEventListener('click', () => openBalancePanel(true));
-
     into = tabButtons.ai.pane;
     field(ui.ai_enabled || 'Use AI', check(ai.enabled, value => patch({ ai: { enabled: value } })));
     // Her models, tried in order: the first answers, and each next one takes over when it fails.
@@ -903,6 +884,27 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (usage) {
       section(ui.section_usage || 'Usage today');
       make('div', 'panel-note', into).textContent = (ui.usage || '{calls} AI comments, about {tokens} tokens').replace('{calls}', usage.calls).replace('{tokens}', usage.tokens);
+    }
+
+    section(ui.section_balance || 'Third-party balance');
+    field(ui.balance_enabled || 'Enable balance query', check(bal.enabled, value => { patch({ balance: { enabled: value } }); rerenderPanel(); }));
+    if (bal.enabled) {
+      field(ui.balance_provider || 'Provider', select(bal.provider || 'auto', [
+        ['auto', ui.balance_provider_auto || 'Auto'],
+        ['deepseek', ui.balance_provider_deepseek || 'DeepSeek'],
+        ['openai_billing', ui.balance_provider_openai || 'OpenAI / OneAPI'],
+        ['custom_json', ui.balance_provider_custom || 'Custom JSON'],
+      ], value => patch({ balance: { provider: value } })));
+      field(ui.balance_label || 'Display name', textInput(bal.label, { placeholder: 'API', maxLength: 24, onChange: value => patch({ balance: { label: value } }) }));
+      field(ui.balance_baseUrl || 'Base URL', textInput(bal.baseUrl, { placeholder: 'https://api.deepseek.com', maxLength: 300, onChange: value => patch({ balance: { baseUrl: value } }) }));
+      field(ui.balance_apiKey || 'API Key', textInput('', { placeholder: bal.hasApiKey ? (ui.balance_apiKey_saved || 'Saved (type to replace)') : 'sk-...', secret: true, maxLength: 300, onChange: value => patch({ balance: { apiKey: value } }) }));
+      field(ui.balance_currency || 'Currency', textInput(bal.currency, { placeholder: '¥', maxLength: 6, onChange: value => patch({ balance: { currency: value } }) }));
+      field(ui.balance_jsonPath || 'JSON path', textInput(bal.jsonPath, { placeholder: 'data.balance', maxLength: 120, onChange: value => patch({ balance: { jsonPath: value } }) }));
+      field(ui.balance_pollIntervalMin || 'Refresh interval (min)', number(bal.pollIntervalMin ?? 15, 1, 1440, value => patch({ balance: { pollIntervalMin: value } })));
+      const testBalBtn = make('button', 'update-button', into);
+      testBalBtn.type = 'button';
+      testBalBtn.textContent = ui.balance_test || 'Test & refresh now';
+      testBalBtn.addEventListener('click', () => setTimeout(() => openBalancePanel(true, { test: true }), 20));
     }
 
     // Desktop
@@ -1191,7 +1193,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!dragging && (hoverTimer || hud.classList.contains('show')) && element !== hit && !(element && hud.contains(element))) { clearTimeout(hoverTimer); hoverTimer = 0; hideHud(); }
     const want = !!dragging || menuOpen() || panelOpen() || balancePanel.classList.contains('show') || overHer(pointerX, pointerY);
     if (want !== interactive) { interactive = want; desk.setInteractive(want); }
-    const focus = chatOpen() || panelOpen() || balancePanel.classList.contains('show');
+    const focus = chatOpen() || panelOpen();
     if (focus !== syncDesktop.focus) { syncDesktop.focus = focus; desk.setFocus(focus); }
   }
   function trayLabels() {
@@ -1199,7 +1201,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
 
   function patch(change) {
-    settings = { ...settings, ...change, balance: { ...settings.balance, ...change.balance }, ai: { ...settings.ai, ...change.ai } };
+    const nextBalance = { ...settings.balance, ...change.balance };
+    if (change.balance?.apiKey !== undefined) {
+      nextBalance.hasApiKey = !!String(change.balance.apiKey).trim();
+      nextBalance.apiKey = '';
+    }
+    settings = { ...settings, ...change, balance: nextBalance, ai: { ...settings.ai, ...change.ai } };
     applyVisibility();
     applySize();
     applyBubbleScale();
@@ -1328,13 +1335,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!event.ctrlKey) return;
     event.preventDefault();
     event.stopPropagation();
-    const step = event.deltaY < 0 ? 15 : -15;
-    const nextPx = clamp(Math.round((currentHeightPx() + step) / 5) * 5, Math.round(SIZES.m * 0.4), Math.round(SIZES.m * 2.2));
+    const nextPct = clamp(Math.round((pctFromHeight() + (event.deltaY < 0 ? 5 : -5)) / 5) * 5, 40, 220);
+    const nextPx = nextPct === 100 ? 0 : Math.round((nextPct / 100) * SIZES.m);
+    settings.size = 'm';
     settings.customSizePx = nextPx;
     applySize();
     clearTimeout(sizeWheelTimer);
     sizeWheelTimer = setTimeout(() => {
-      send({ type: 'settings', patch: { customSizePx: nextPx } });
+      send({ type: 'settings', patch: { size: 'm', customSizePx: nextPx } });
     }, 250);
   }, { passive: false });
   listen(hit, 'pointerenter', () => {
@@ -1516,6 +1524,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     closeChat();
     closeMenu();
     closePanel();
+    closeBalancePanel();
     animator.override('bye', 1400);
     animator.play('leave');
   }
@@ -1548,16 +1557,18 @@ HAGEMI.boot = async function boot(send, options = {}) {
         applyVisibility();
         trayLabels();
         break;
-      case 'settings':
+      case 'settings': {
+        const uiChanged = !!(message.ui && message.ui.settings_title !== ui.settings_title);
         settings = { ...settings, ...message.settings };
         ui = message.ui || ui;
-        if (!root.activeElement?.matches?.('input, textarea, select')) rerenderPanel();
+        if (uiChanged || !root.activeElement?.matches?.('input, textarea, select')) rerenderPanel();
         if (chatOpen()) renderChat();
         applySize();
         applyBubbleScale();
         applyVisibility();
         trayLabels();
         break;
+      }
       case 'balance_report':
         balanceState = { loading: false, rows: message.rows || [], updatedAt: message.updatedAt || Date.now() };
         renderBalancePanel();
