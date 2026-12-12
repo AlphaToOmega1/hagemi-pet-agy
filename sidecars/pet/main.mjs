@@ -14,7 +14,7 @@ import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelF
 import { fill, resolveLanguage, UI } from './lib/lines.mjs';
 import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
-import { PanelServer, panelPage } from './lib/panel.mjs';
+import { elsewhereMessage, PanelServer, panelPage } from './lib/panel.mjs';
 import { hagemiPaths } from './lib/paths.mjs';
 import { scrub } from './lib/persona.mjs';
 import { formatBalanceError, formatBalanceSpeech, formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
@@ -369,14 +369,9 @@ function ambient() {
 const desktopClients = () => (panel ? [...panel.clients.values()].filter(client => client.host === 'desktop' && client.ready) : []);
 const floatingWhere = () => (desktop.connected && desktopClients().length ? 'desktop' : floatingWindows ? 'window' : null);
 function sendAway(client) {
-  const strings = ui(), where = floatingWhere();
   client.ready = false;
   client.away = true;
-  const card = where === 'desktop' ? {
-    title: strings.pane_desktop_title, text: strings.pane_desktop_text,
-    actions: [{ action: 'chat', label: strings.pane_chat }, { action: 'settings', label: strings.pane_settings }, { action: 'pause', label: strings.pane_back, quiet: true }],
-  } : null;
-  pets.post(client, { t: 'elsewhere', where, text: strings.panel_elsewhere, card });
+  pets.post(client, elsewhereMessage(floatingWhere(), ui()));
 }
 function refreshPanes() {
   if (!panel) return;
@@ -480,6 +475,19 @@ function syncHostFocus() {
   monitor.setHostFocus(chosen ? chosen.focusId : undefined);
 }
 
+function updateAppLanguage(next, { notify = true } = {}) {
+  if (typeof next !== 'string' || !next) return false;
+  const before = language();
+  appLanguage = next;
+  if (language() === before) return false;
+  if (notify) {
+    pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
+    refreshPanes();
+    publishFacts();
+  }
+  return true;
+}
+
 let greeted = false;
 function onPetMessage(message, from) {
   switch (message.type) {
@@ -491,11 +499,27 @@ function onPetMessage(message, from) {
         syncHostFocus();
       }
       break;
-    case 'ready':
+    case 'ready': {
+      let langChanged = false;
       if (from.transport === panel && from.host === 'desktop') {
+        langChanged = updateAppLanguage(message.language, { notify: false });
         desktop.connected = true;
+        const beforeWhere = lastWhere;
         placeHer();
-      } else if (from.transport === panel && floatingWhere()) { sendAway(from); break; }
+        if (langChanged) {
+          pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
+          if (lastWhere === beforeWhere) refreshPanes();
+        }
+      } else if (from.transport === panel && floatingWhere()) {
+        sendAway(from);
+        break;
+      } else {
+        langChanged = updateAppLanguage(message.language, { notify: false });
+        if (langChanged) {
+          pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
+          refreshPanes();
+        }
+      }
       pets.post(from, { t: 'hello', settings: publicSettings(), ui: ui() });
       pets.post(from, { t: 'update', update: updater.state });
       pets.post(from, { t: 'desktop', desktop: desktop.status() });
@@ -505,6 +529,7 @@ function onPetMessage(message, from) {
       sendModelChoices(from);
       if (!greeted) { greeted = true; setTimeout(greet, 900); }
       break;
+    }
     case 'chat_send':
       chatTurn(message, from).catch(error => log(`chat: ${error.message}`));
       break;
@@ -556,8 +581,10 @@ function onPetMessage(message, from) {
       break;
     }
     case 'presence':
+      // Side panes being replaced by a floating pet still send one presence before sendAway disposes them.
+      if (from.transport === panel && (from.away || (from.host !== 'desktop' && message.host !== 'desktop' && floatingWhere()))) break;
       presence = { visible: !!message.visible, focused: !!message.focused, idleMs: message.idleMs == null ? null : Number(message.idleMs) || 0 };
-      if (message.language) appLanguage = message.language;
+      updateAppLanguage(message.language);
       break;
     case 'remount':
       from.transport.remount(from);
@@ -582,13 +609,16 @@ function onPetMessage(message, from) {
 // have their own settings form and chat header.
 function changeSettings(change) {
   const before = settings.value;
+  const beforeLang = language();
   settings.patch(change);
   const after = settings.value;
+  const langChanged = language() !== beforeLang;
   const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
   if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
+  if (langChanged) refreshPanes();
   if (balanceChanged) { thirdPartyBalance = null; pollBalance(); }
   if (modelsChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
   publishFacts();

@@ -123,6 +123,12 @@ export class PanelServer {
 
   // Answers at once when something is queued, otherwise holds the request until something is.
   poll(client, cursor, req, res) {
+    if (cursor > client.seq) {
+      // A pane dropped while suspended (dropStale) came back: reload it so it registers fresh
+      // with the current language and placement instead of silently dropping seq <= cursor.
+      this.drop(client);
+      return reply(res, 200, 'application/json', JSON.stringify({ instance: this.instance, messages: [{ seq: cursor + 1, message: { t: 'reload' } }] }));
+    }
     client.queue = client.queue.filter(item => item.seq > cursor);
     client.waiter?.([]);
     const answer = items => {
@@ -169,6 +175,19 @@ export class PanelServer {
   }
 }
 
+
+export function elsewhereMessage(where, strings) {
+  const card = where === 'desktop' ? {
+    title: strings.pane_desktop_title,
+    text: strings.pane_desktop_text,
+    actions: [
+      { action: 'chat', label: strings.pane_chat },
+      { action: 'settings', label: strings.pane_settings },
+      { action: 'pause', label: strings.pane_back, quiet: true },
+    ],
+  } : null;
+  return { t: 'elsewhere', where, text: strings.panel_elsewhere, card };
+}
 
 // The page the host frames in its side pane, and the floating desktop window loads with
 // ?host=desktop. The gateway checks every request, so the token from the page's own address is
@@ -274,10 +293,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
       away = true;
       window.__hagemiPet?.dispose();
       window.__hagemiPet = null;
-      if (message.card) showCard(message); else say(message.text);
+      if (message.card) { say(''); showCard(message); } else { card.classList.remove('show'); say(message.text); }
       return true;
     }
-    if (message.t === 'hello') offline = message.ui?.panel_offline || offline;
+    if (message.t === 'hello' || message.t === 'settings') offline = message.ui?.panel_offline || offline;
     deliver(message);
     return true;
   }

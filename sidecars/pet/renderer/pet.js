@@ -390,7 +390,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (desktopState.installed) return { icon: '🪟', label: t('menu_float', 'Float on the desktop'), run: () => send({ type: 'desktop', action: 'resume' }) };
     return { icon: '🪟', label: `${t('menu_float', 'Float on the desktop')}…`, run: () => openPanel('desktop') };
   }
+  let menuAt = null;
   function openMenu(px, py) {
+    menuAt = { x: px, y: py };
     // The status panel would open behind the menu once the hover delay ran out.
     clearTimeout(hoverTimer);
     hideHud();
@@ -470,7 +472,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     menu.style.transform = `translate3d(${clamp(px, 6, viewW() - width - 6)}px, ${clamp(py, 6, viewH() - height - 6)}px, 0)`;
     syncDesktop();
   }
-  function closeMenu() { menuSizeSlider = menuSizeVal = menuBubbleSlider = menuBubbleVal = null; if (menuOpen()) { menu.classList.remove('show'); syncDesktop(); } }
+  function closeMenu() { menuAt = null; menuSizeSlider = menuSizeVal = menuBubbleSlider = menuBubbleVal = null; if (menuOpen()) { menu.classList.remove('show'); syncDesktop(); } }
   function renderBalancePanel() {
     if (!balancePanel.classList.contains('show')) return;
     balancePanel.replaceChildren();
@@ -1392,7 +1394,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   // she reports being in view and leaves idleness to the agents' activity. On the desktop she is
   // always in view, and the system's own idle time says whether anyone is there.
   const presence = () => send({
-    type: 'presence', visible: !document.hidden,
+    type: 'presence', host: home, visible: !document.hidden,
     focused: home === 'pane' ? !document.hidden : home === 'desktop' ? !document.hidden : document.hasFocus(),
     idleMs: home === 'pane' ? null : home === 'desktop' ? systemIdleMs : Math.round(performance.now() - Math.max(lastPointerAt, lastKeyAt)),
     language: navigator.language,
@@ -1562,6 +1564,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
         settings = { ...settings, ...message.settings };
         ui = message.ui || ui;
         if (uiChanged || !root.activeElement?.matches?.('input, textarea, select')) rerenderPanel();
+        if (uiChanged && menuOpen() && menuAt) openMenu(menuAt.x, menuAt.y);
+        if (uiChanged && balancePanel.classList.contains('show')) { renderBalancePanel(); placeDialog(balancePanel); }
         if (chatOpen()) renderChat();
         applySize();
         applyBubbleScale();
@@ -1636,7 +1640,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   usePose('idle');
   preloadClones();
   raf = requestAnimationFrame(frame);
+  send({ type: 'ready', host: home, language: navigator.language });
   presence();
-  send({ type: 'ready', host: home });
   return { receive, dispose, animator, openChat, openPanel, get position() { return { x, y }; } };
 };
