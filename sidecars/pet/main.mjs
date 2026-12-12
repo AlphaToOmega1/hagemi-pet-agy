@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Brain, Budget, ModelResolver } from './lib/brain.mjs';
 import { RendererBridge } from './lib/cdp.mjs';
+import { fetchThirdPartyBalance } from './lib/balance.mjs';
 import { Chat } from './lib/chat.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
@@ -16,7 +17,7 @@ import { Monitor } from './lib/monitor.mjs';
 import { PanelServer, panelPage } from './lib/panel.mjs';
 import { hagemiPaths } from './lib/paths.mjs';
 import { scrub } from './lib/persona.mjs';
-import { formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
+import { formatBalanceError, formatBalanceSpeech, formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
 import { readArt, rendererSource } from './lib/renderer-source.mjs';
 import { SettingsStore } from './lib/settings.mjs';
 import { agentsValue, SessionStats, sessionRows } from './lib/stats.mjs';
@@ -44,6 +45,10 @@ let appLanguage = 'en';
 let facts = { running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, connected: false };
 let quota = { level: null, mood: 'ok', buckets: [], resetInMs: null };
 let allBuckets = [];
+let thirdPartyBalance = null;
+let lastBalancePollAt = 0;
+let balanceRequest = 0;
+let balanceInFlight = null;
 let presence = { visible: true, focused: true, idleMs: 0 };
 let selectedModel = null;
 let chatStats = null, floatingWindows = 0;
@@ -52,6 +57,11 @@ let lastFactsJson = '', lastLoggedState = null, lastState = null;
 
 const language = () => resolveLanguage(settings.value.language, appLanguage);
 const ui = () => UI[language()];
+// Never send the plaintext API key back to renderer pages (CDP or side pane).
+const publicSettings = (value = settings.value) => ({
+  ...value,
+  balance: { ...value.balance, apiKey: '', hasApiKey: !!value.balance?.apiKey },
+});
 const quotaOptions = () => ({ lowAt: settings.value.quota.lowAt, criticalAt: settings.value.quota.criticalAt, resetSoonMs: settings.value.quota.resetSoonMin * MINUTE });
 
 // She lives in one of three places: floating over the whole desktop in her own window once its
@@ -136,6 +146,7 @@ const brain = new Brain({
 function hudRows() {
   const strings = ui(), lang = language();
   const rows = [...quotaRows(quota.buckets, strings, lang), ...sessionRows(chatStats, facts.focus, strings, lang)];
+  if (settings.value.balance.enabled) rows.push({ kind: 'head', label: strings.hud_balance }, balanceRow());
   if (rows.length) rows.push({ kind: 'rule' });
   rows.push({ label: strings.hud_agents, value: agentsValue(facts, strings, lang) });
   const usage = budget.usage;
@@ -301,6 +312,34 @@ async function pollModel() {
   } catch { /* The state file format is the app's own; she just goes without opinions. */ }
 }
 
+function balanceRow(result = thirdPartyBalance) {
+  const strings = ui();
+  return {
+    label: result?.label || settings.value.balance.label || strings.hud_balance,
+    value: result ? (result.ok ? result.display : fill(strings.balance_failed, { error: formatBalanceError(result.error, strings) })) : strings.balance_refreshing,
+  };
+}
+
+async function pollBalance({ force = false } = {}) {
+  const request = ++balanceRequest;
+  const config = settings.value.balance;
+  if (!config.enabled && !force) { thirdPartyBalance = null; lastBalancePollAt = 0; publishFacts(); return null; }
+  lastBalancePollAt = Date.now();
+  const job = (async () => {
+    let result;
+    try { result = await fetchThirdPartyBalance(config); } catch { result = { ok: false, label: config.label, error: 'network_error' }; }
+    if (request === balanceRequest) {
+      if (config.enabled) thirdPartyBalance = result;
+      publishFacts();
+    }
+    return result;
+  })();
+  balanceInFlight = job;
+  const result = await job;
+  if (request !== balanceRequest && balanceInFlight) return balanceInFlight;
+  return result;
+}
+
 function greet() {
   const now = new Date();
   const fest = festival(now);
@@ -377,7 +416,7 @@ function desktopAction(action) {
     case 'pause':
       // She waves goodbye before her window closes.
       settings.patch({ desktopFloat: false });
-      pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() });
+      pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
       clearTimeout(pauseTimer);
       waved = desktopClients();
       for (const client of waved) pets.post(client, { t: 'bye' });
@@ -393,12 +432,12 @@ function desktopAction(action) {
         waved = [];
       }
       settings.patch({ desktopFloat: true });
-      pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() });
+      pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() });
       desktop.retry();
       placeHer();
       break;
     case 'setup':
-      if (!settings.value.desktopFloat) { settings.patch({ desktopFloat: true }); pets.broadcast({ t: 'settings', settings: settings.value, ui: ui() }); }
+      if (!settings.value.desktopFloat) { settings.patch({ desktopFloat: true }); pets.broadcast({ t: 'settings', settings: publicSettings(), ui: ui() }); }
       desktop.setup();
       break;
     default:
@@ -436,7 +475,7 @@ function onPetMessage(message, from) {
         desktop.connected = true;
         placeHer();
       } else if (from.transport === panel && floatingWhere()) { sendAway(from); break; }
-      pets.post(from, { t: 'hello', settings: settings.value, ui: ui() });
+      pets.post(from, { t: 'hello', settings: publicSettings(), ui: ui() });
       pets.post(from, { t: 'update', update: updater.state });
       pets.post(from, { t: 'desktop', desktop: desktop.status() });
       pets.post(from, { t: 'chat', chat: chat.state() });
@@ -469,6 +508,22 @@ function onPetMessage(message, from) {
     case 'update_install':
       updater.install();
       break;
+    case 'query_balance': {
+      const wantThirdParty = settings.value.balance.enabled || !!message.test;
+      Promise.all([pollQuota(), pollBalance({ force: wantThirdParty })]).then(([, fetched]) => {
+        const strings = ui(), lang = language();
+        const knownBuckets = allBuckets.filter(b => b.remaining != null);
+        const tp = wantThirdParty && fetched ? { ...fetched, enabled: true } : null;
+        const rows = quotaRows(knownBuckets, strings, lang);
+        if (tp) rows.push({ kind: 'head', label: strings.hud_balance }, balanceRow(fetched));
+        pets.post(from, { t: 'balance_report', rows, updatedAt: Date.now() });
+        if (message.speak) {
+          const mood = (tp && !tp.ok) || quota.mood === 'empty' || quota.mood === 'critical' ? 'oops' : 'happy';
+          pets.post(from, { t: 'say', text: formatBalanceSpeech(knownBuckets, tp, strings, lang), mood, ai: false, force: true });
+        }
+      }).catch(() => pets.post(from, { t: 'balance_report', rows: [], updatedAt: Date.now() }));
+      break;
+    }
     case 'art':
       pets.post(from, { t: 'art', name: message.name, data: readArt(message.name) });
       break;
@@ -509,7 +564,11 @@ function changeSettings(change) {
   settings.patch(change);
   const after = settings.value;
   const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers;
-  if (after.language !== before.language || modelsChanged) pets.broadcast({ t: 'settings', settings: after, ui: ui() });
+  const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || balanceChanged) {
+    pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
+  }
+  if (balanceChanged) { thirdPartyBalance = null; pollBalance(); }
   if (modelsChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
   publishFacts();
 }
@@ -521,12 +580,13 @@ async function sendModelChoices(target) {
   } catch { /* The picker falls back to a free-text field. */ }
 }
 
-const timers = [setInterval(pollQuota, 60000), setInterval(pollModel, 20000), setInterval(ambient, 5 * MINUTE)];
+const timers = [setInterval(pollQuota, 60000), setInterval(pollModel, 20000), setInterval(ambient, 5 * MINUTE), setInterval(() => { if (settings.value.balance.enabled && Date.now() - lastBalancePollAt >= settings.value.balance.pollIntervalMin * MINUTE) pollBalance(); }, MINUTE)];
 // Background checks install a new release by themselves unless that is turned off.
 const checkUpdates = () => { if (settings.value.autoCheckUpdates) updater.check({ auto: true }); };
 timers.push(setTimeout(checkUpdates, 15000), setInterval(checkUpdates, UPDATE_INTERVAL_MS));
 for (const timer of timers) timer.unref?.();
 pollModel().then(pollQuota);
+if (settings.value.balance.enabled) pollBalance();
 monitor.start();
 bridge.start();
 panel?.start().then(port => {
