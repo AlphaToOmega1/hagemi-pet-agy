@@ -327,11 +327,11 @@ test('the status panel follows the chat you last opened or typed in, not an agen
   ];
   const monitor = new Monitor({ ls: { call: async () => responses.shift() }, onEvent() {}, tailFactory: () => ({ read: async () => [] }) });
   await monitor.poll();
-  assert.deepEqual(monitor.facts().focus, { id: 'old', steps: 40, turnSteps: 9, running: false }, 'viewed after the other one changed, subagents never count');
+  assert.deepEqual(monitor.facts().focus, { id: 'old', steps: 40, turnSteps: 9, running: false, compaction: null }, 'viewed after the other one changed, subagents never count');
   await monitor.poll();
   assert.equal(monitor.facts().focus.id, 'old', 'an agent working in another tab does not take the panel');
   await monitor.poll();
-  assert.deepEqual(monitor.facts().focus, { id: 'recent', steps: 14, turnSteps: 4, running: true }, 'typing in a tab means you are looking at it');
+  assert.deepEqual(monitor.facts().focus, { id: 'recent', steps: 14, turnSteps: 4, running: true, compaction: null }, 'typing in a tab means you are looking at it');
   await monitor.poll();
   assert.equal(monitor.facts().focus.id, 'old', 'switching back to a tab moves the panel with you');
 });

@@ -298,7 +298,8 @@ export class Brain {
       ? Math.min(baseCooldown, settings.ai.minIntervalMin * MINUTE)
       : baseCooldown;
     const gapSec = wantsAi ? Math.min(talkMode.gapSec, settings.ai.minIntervalMin * 60) : talkMode.gapSec;
-    const inGap = now - this.lastBubbleAt < gapSec * 1000;
+    // A comment still on its way counts as just said, or another bubble would land right before it.
+    const inGap = this.inFlight || now - this.lastBubbleAt < gapSec * 1000;
     if (!force) {
       if (now - (this.lastTrigger.get(trigger) || -Infinity) < cooldown) return null;
       if (reaction.salience < talkMode.floor) return null;

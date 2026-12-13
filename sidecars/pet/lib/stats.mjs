@@ -161,12 +161,14 @@ export class SessionStats {
           entry.steps = focus.steps;
           entry.at = now;
         }
-        if (this.checkCompaction && !focus.compaction && focus.steps > 0) {
+        // The monitor says whether a compaction is pending when it reads the conversation's tail
+        // (null: none). Only without that answer are the last steps fetched here.
+        if (focus.compaction !== undefined) {
+          entry.compaction = focus.compaction;
+        } else if (this.checkCompaction && focus.steps > 0) {
           const lastCall = entry.calls.at(-1);
           const hasTrailingSteps = !lastCall || lastCall.lastStep == null || lastCall.lastStep < focus.steps - 1;
           entry.compaction = hasTrailingSteps ? await this.fetchTailCompaction(focus.id, focus.steps) : null;
-        } else if (focus.compaction) {
-          entry.compaction = focus.compaction;
         }
       } finally { this.busy = false; }
     }

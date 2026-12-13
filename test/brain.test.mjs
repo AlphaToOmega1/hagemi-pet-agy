@@ -356,3 +356,20 @@ test('describe uses recentTurns and recentTools under snippets, and withholds tu
   assert.ok(titleFacts.includes('Chat title: Ship it'));
   assert.ok(!titleFacts.some(line => line.includes('Check tests')));
 });
+
+test('no other bubble slips in while an AI comment is on its way', async () => {
+  let release;
+  const { brain, said } = harness();
+  const call = brain.ls.call;
+  brain.ls.call = async (method, body) => {
+    if (method === 'GetModelResponse') await new Promise(resolve => { release = resolve; });
+    return call(method, body);
+  };
+  const pending = brain.consider('turn_done_big', context);
+  while (!release) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(await brain.consider('subagent_many', context), null);
+  release();
+  await pending;
+  assert.deepEqual(said.map(s => s.trigger), ['turn_done_big']);
+  assert.equal(said[0].ai, true);
+});

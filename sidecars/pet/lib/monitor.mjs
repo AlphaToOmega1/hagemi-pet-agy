@@ -549,7 +549,8 @@ export class Monitor {
       contextTokens: tail?.contextTokens || 0,
       focus: shown ? {
         id: shown.id, steps: shown.steps, turnSteps: Math.max(0, shown.steps - shown.userInputStep - 1), running: shown.status === 'running',
-        ...(shownTail?.compaction ? { compaction: { ...shownTail.compaction } } : {}),
+        // With a tail, null says it saw no pending compaction, so the stats need not look again.
+        ...(shownTail ? { compaction: shownTail.compaction ? { ...shownTail.compaction } : null } : {}),
       } : null,
       longestRunMs: longestRun,
       idleMs: roots.length || subagents.length ? 0 : now - this.lastActivityAt,

@@ -223,3 +223,23 @@ test('SessionStats detects an already-compacted idle conversation', async () => 
   assert.equal(summary.contextEstimated, true);
   assert.ok(calls.includes('GetCascadeTrajectorySteps'));
 });
+
+test('SessionStats trusts the monitor when it saw no pending compaction', async () => {
+  const calls = [];
+  const ls = {
+    call: async (method, body) => {
+      calls.push(method);
+      if (method === 'GetCascadeTrajectoryGeneratorMetadata') {
+        if (body.generatorMetadataOffset > 0) return { generatorMetadata: [] };
+        return { generatorMetadata: [entry({ used: 50000, max: 512000, stepIndices: [10] })] };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  const stats = new SessionStats({ ls, checkCompaction: true });
+  // Trailing tool steps after the last model call, the case that used to fetch the tail every refresh.
+  const summary = await stats.refresh({ id: 'busy', steps: 20, compaction: null });
+  assert.equal(summary.contextUsed, 50000);
+  assert.equal(summary.contextEstimated, false);
+  assert.ok(!calls.includes('GetCascadeTrajectorySteps'));
+});
