@@ -593,3 +593,48 @@ test('findPendingCompaction ignores compactions already followed by a planner re
   });
   assert.equal(findPendingCompaction([userStep('a'), ck, plannerStep({ response: 'done' })], 10), null);
 });
+
+test('idle focused conversations are primed for recent turns and turn_end includes prior turns and recent tools', async () => {
+  let now = Date.parse('2026-11-03T08:00:00Z');
+  const steps = [
+    userStep('why is login failing?'),
+    plannerStep({ tools: ['read_file'], response: 'The session cookie expires early.' }),
+  ];
+  const responses = [
+    { trajectorySummaries: { a: summary('IDLE', { stepCount: 2, annotations: { title: 'Login bug', lastUserViewTime: '2026-11-03T08:00:00Z' } }) } },
+    { trajectorySummaries: { a: summary('RUNNING', { stepCount: 4, annotations: { title: 'Login bug', lastUserViewTime: '2026-11-03T08:00:00Z' } }) } },
+    { trajectorySummaries: { a: summary('IDLE', { stepCount: 5, annotations: { title: 'Login bug', lastUserViewTime: '2026-11-03T08:00:00Z' } }) } },
+  ];
+  const events = [];
+  const monitor = new Monitor({ ls: mockMonitorServer(responses, { a: steps }), onEvent: e => events.push(e), now: () => now });
+  await monitor.poll();
+  assert.deepEqual(events, [], 'priming an idle conversation emits no historical events');
+  const idleFacts = monitor.facts();
+  assert.equal(idleFacts.title, 'Login bug');
+  assert.equal(idleFacts.userText, 'why is login failing?');
+  assert.equal(idleFacts.agentText, 'The session cookie expires early.');
+  assert.deepEqual(idleFacts.recentTurns, [
+    { role: 'user', text: 'why is login failing?' },
+    { role: 'agent', text: 'The session cookie expires early.' },
+  ]);
+
+  now += 2000;
+  steps.push(
+    userStep('please patch it and run tests'),
+    plannerStep({ tools: ['read_file', 'edit_file', 'run_command'] }),
+  );
+  await monitor.poll();
+  assert.deepEqual(monitor.facts().recentTools, ['read_file', 'edit_file', 'run_command']);
+
+  now += 2000;
+  steps.push(plannerStep({ response: 'Patched cookie TTL and tests pass.' }));
+  await monitor.poll();
+  const end = events.find(e => e.type === 'turn_end');
+  assert.deepEqual(end.recentTools, ['read_file', 'edit_file', 'run_command']);
+  assert.deepEqual(end.recentTurns, [
+    { role: 'user', text: 'why is login failing?' },
+    { role: 'agent', text: 'The session cookie expires early.' },
+    { role: 'user', text: 'please patch it and run tests' },
+    { role: 'agent', text: 'Patched cookie TTL and tests pass.' },
+  ]);
+});

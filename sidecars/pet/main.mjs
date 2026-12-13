@@ -4,13 +4,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Brain, Budget, ModelResolver } from './lib/brain.mjs';
+import { Brain, Budget, ModelResolver, selectRecentTurns } from './lib/brain.mjs';
 import { RendererBridge } from './lib/cdp.mjs';
 import { fetchThirdPartyBalance } from './lib/balance.mjs';
 import { Chat } from './lib/chat.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
-import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, REACTIONS, timeOfDay } from './lib/director.mjs';
+import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
 import { fill, resolveLanguage, UI } from './lib/lines.mjs';
 import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
@@ -18,6 +18,7 @@ import { elsewhereMessage, PanelServer, panelPage } from './lib/panel.mjs';
 import { hagemiPaths } from './lib/paths.mjs';
 import { scrub } from './lib/persona.mjs';
 import { formatBalanceError, formatBalanceSpeech, formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
+import { RemarkLog } from './lib/remarks.mjs';
 import { readArt, rendererSource } from './lib/renderer-source.mjs';
 import { SettingsStore } from './lib/settings.mjs';
 import { agentsValue, SessionStats, sessionRows } from './lib/stats.mjs';
@@ -35,6 +36,7 @@ try { mkdirSync(dataDir, { recursive: true }); process.chdir(dataDir); } catch {
 
 const settings = new SettingsStore(join(dataDir, 'settings.json'));
 const budget = new Budget(join(dataDir, 'budget.json'));
+const remarks = new RemarkLog(join(dataDir, 'remarks.json'));
 const ls = new LanguageServer();
 const models = new ModelResolver(ls);
 const stats = new SessionStats({ ls, checkCompaction: true });
@@ -138,7 +140,17 @@ const brain = new Brain({
     return levels.length ? Math.max(...levels) : null;
   },
   say: (result, trigger) => {
-    pets.broadcast({ t: 'say', text: result.text, mood: result.mood, ai: result.ai, force: trigger === 'greet' });
+    let remarkId = null;
+    if (result.ai) {
+      const saved = remarks.add({
+        trigger, language: result.language || language(),
+        situation: result.situation || '', facts: result.facts || [],
+        text: result.text, mood: result.mood || null, model: result.model || '',
+      });
+      remarkId = saved?.id || null;
+      pets.broadcast({ t: 'remarks', remarks: remarks.list() });
+    }
+    pets.broadcast({ t: 'say', text: result.text, mood: result.mood, ai: result.ai, remarkId, force: trigger === 'greet' });
     if (process.env.HAGEMI_DEBUG) log(`${trigger}${result.ai ? ' (ai)' : ''}: ${result.text}`);
   },
 });
@@ -185,8 +197,8 @@ function act(trigger) {
 
 function context(extra = {}) {
   return {
-    running: facts.running, subagents: facts.subagents, lastTool: facts.lastTool, toolCount: facts.toolCount, title: facts.title,
-    userText: facts.userText, agentText: facts.agentText, quotaPercent: quota.level == null ? null : Math.round(quota.level * 100), model: selectedModel?.label,
+    running: facts.running, subagents: facts.subagents, category: facts.category, lastTool: facts.lastTool, recentTools: facts.recentTools, toolCount: facts.toolCount, title: facts.title,
+    userText: facts.userText, agentText: facts.agentText, recentTurns: facts.recentTurns, quotaPercent: quota.level == null ? null : Math.round(quota.level * 100), model: selectedModel?.label,
     ...extra,
   };
 }
@@ -213,7 +225,7 @@ function onEvent(event) {
       const trigger = classifyTurnEnd(event);
       moment(trigger, {
         title: event.title, toolCount: event.toolCount, durationMin: Math.round((event.durationMs || 0) / MINUTE),
-        userText: event.userText, agentText: event.agentText, vars: { count: event.toolCount || 0 },
+        userText: event.userText, agentText: event.agentText, recentTurns: event.recentTurns, recentTools: event.recentTools, vars: { count: event.toolCount || 0 },
       });
       break;
     }
@@ -244,7 +256,7 @@ function onEvent(event) {
   }
 }
 
-let previousRunning = 0, previousWaiting = false;
+let previousRunning = 0, previousWaiting = false, turnProgressAt = 0, turnProgressTools = 0, lastLongRunAt = 0;
 const monitor = new Monitor({
   ls, onEvent, log,
   onFacts(next) {
@@ -254,11 +266,31 @@ const monitor = new Monitor({
     previousWaiting = next.waiting;
     if (next.running === 2 && previousRunning < 2) moment('busy');
     if (next.running >= 3 && previousRunning < 3) moment('swamped', { vars: { count: next.running } });
+    if (next.running && !previousRunning) { turnProgressAt = now; turnProgressTools = next.toolCount || 0; }
     previousRunning = next.running;
     if (next.running || next.subagents) activeSince ||= now;
     else if (next.idleMs > 10 * MINUTE) activeSince = null;
-    if (next.longestRunMs > 12 * MINUTE && !monitor.longRunWarned) { monitor.longRunWarned = true; moment('long_run', { durationMin: Math.round(next.longestRunMs / MINUTE) }); }
-    if (!next.running) monitor.longRunWarned = false;
+    if (!next.running) { turnProgressAt = 0; turnProgressTools = 0; lastLongRunAt = 0; }
+    else {
+      if (next.longestRunMs >= 5 * MINUTE && now - lastLongRunAt >= 5 * MINUTE) {
+        lastLongRunAt = now;
+        turnProgressAt = now;
+        turnProgressTools = next.toolCount || 0;
+        moment('long_run', { durationMin: Math.round(next.longestRunMs / MINUTE) });
+      } else if (!brain.inFlight) {
+        const cadence = progressCadence(settings.value.chattiness, settings.value.ai);
+        if (cadence && turnProgressAt) {
+          const toolsSince = Math.max(0, (next.toolCount || 0) - turnProgressTools);
+          const elapsedSec = (now - Math.max(turnProgressAt, brain.lastBubbleAt)) / 1000;
+          if ((toolsSince >= cadence.tools && elapsedSec >= cadence.minGapSec) || elapsedSec >= cadence.sec) {
+            turnProgressAt = now;
+            turnProgressTools = next.toolCount || 0;
+            const durationSec = Math.max(1, Math.round(next.longestRunMs / 1000));
+            moment('turn_progress', durationSec >= 60 ? { durationMin: Math.round(durationSec / 60) } : { durationSec });
+          }
+        }
+      }
+    }
     publishFacts();
     refreshStats(next.focus);
   },
@@ -359,6 +391,7 @@ function ambient() {
   for (const trigger of ambientTriggers({
     now: Date.now(), active: facts.running > 0, activeSinceMs: activeSince ? Date.now() - activeSince : 0,
     lastRemarkAgoMs: Date.now() - brain.lastBubbleAt, idleMs: Math.min(facts.idleMs || 0, presence.idleMs ?? Infinity),
+    chattiness: settings.value.chattiness,
   })) {
     moment(trigger, { vars: { name: `${new Date().getHours()}:00` } });
     break;
@@ -449,6 +482,9 @@ function chatFacts(lang) {
   if (quota.level != null) lines.push(`${zh ? '额度（小鱼干）剩余' : 'Quota (dried fish) left'}: ${Math.round(quota.level * 100)}%`);
   if (selectedModel) lines.push(`${zh ? '用户给代理选的模型' : "The user's agent model"}: ${selectedModel.label}`);
   if (settings.value.ai.contextLevel !== 'minimal' && facts.title) lines.push(`${zh ? '当前对话标题' : 'Current chat title'}: ${scrub(facts.title, 70)}`);
+  if (settings.value.ai.contextLevel === 'snippets' && facts.recentTurns?.length) {
+    lines.push(...selectRecentTurns(facts.recentTurns, { language: lang, maxTokens: 350, maxTurns: 4 }));
+  }
   return lines;
 }
 
@@ -524,6 +560,7 @@ function onPetMessage(message, from) {
       pets.post(from, { t: 'update', update: updater.state });
       pets.post(from, { t: 'desktop', desktop: desktop.status() });
       pets.post(from, { t: 'chat', chat: chat.state() });
+      pets.post(from, { t: 'remarks', remarks: remarks.list() });
       lastFactsJson = '';
       publishFacts(true);
       sendModelChoices(from);
@@ -535,6 +572,15 @@ function onPetMessage(message, from) {
       break;
     case 'chat_clear':
       chat.clear();
+      break;
+    case 'chat_followup': {
+      const found = remarks.get(message.id);
+      if (found) chat.seedRemark(found);
+      break;
+    }
+    case 'remarks_clear':
+      remarks.clear();
+      pets.broadcast({ t: 'remarks', remarks: [] });
       break;
     case 'chat_model': {
       // Picked in the chat window: it goes to the top of the list and answers from the next turn.
@@ -631,7 +677,7 @@ async function sendModelChoices(target) {
   } catch { /* The picker falls back to a free-text field. */ }
 }
 
-const timers = [setInterval(pollQuota, 60000), setInterval(pollModel, 20000), setInterval(ambient, 5 * MINUTE), setInterval(() => { if (settings.value.balance.enabled && Date.now() - lastBalancePollAt >= settings.value.balance.pollIntervalMin * MINUTE) pollBalance(); }, MINUTE)];
+const timers = [setInterval(pollQuota, 60000), setInterval(pollModel, 20000), setInterval(ambient, MINUTE), setInterval(() => { if (settings.value.balance.enabled && Date.now() - lastBalancePollAt >= settings.value.balance.pollIntervalMin * MINUTE) pollBalance(); }, MINUTE)];
 // Background checks install a new release by themselves unless that is turned off.
 const checkUpdates = () => { if (settings.value.autoCheckUpdates) updater.check({ auto: true }); };
 timers.push(setTimeout(checkUpdates, 15000), setInterval(checkUpdates, UPDATE_INTERVAL_MS));

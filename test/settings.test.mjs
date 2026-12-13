@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { DEFAULTS, sanitize, SettingsStore } from '../sidecars/pet/lib/settings.mjs';
+import { DEFAULTS, MIN_INTERVAL_MIN, sanitize, SettingsStore } from '../sidecars/pet/lib/settings.mjs';
 
 test('defaults match the promises in the README', () => {
   assert.deepEqual(DEFAULTS.ai.models, ['Gemini 4 Hydrogen (Low)']);
@@ -68,7 +68,7 @@ test('junk input cannot break her', () => {
   assert.equal(value.language, 'auto');
   assert.equal(value.size, 'm');
   assert.equal(value.ai.maxPerDay, DEFAULTS.ai.maxPerDay);
-  assert.equal(value.ai.minIntervalMin, 1);
+  assert.equal(value.ai.minIntervalMin, MIN_INTERVAL_MIN);
   assert.equal(value.ai.contextLevel, DEFAULTS.ai.contextLevel);
   assert.deepEqual(value.ai.models, DEFAULTS.ai.models);
   assert.equal(value.ai.fallbackToOthers, true);
@@ -156,4 +156,17 @@ test('customSizePx, bubbleScale, and balance settings sanitize and merge cleanly
   assert.equal(sanitize({ customSizePx: 'bad', balance: { provider: 'unknown' } }).customSizePx, 0);
 
   assert.equal(sanitize({ balance: { provider: 'unknown' } }).balance.provider, 'auto');
+});
+
+test('aggressive AI cadence settings allow 10–15 second intervals and higher caps', () => {
+  const fifteen = sanitize({ ai: { minIntervalMin: 0.25, maxPerHour: 240, maxPerDay: 2000, dailyTokenBudget: 1000000 } });
+  assert.equal(fifteen.ai.minIntervalMin, 0.25);
+  assert.equal(fifteen.ai.maxPerHour, 240);
+  assert.equal(fifteen.ai.maxPerDay, 2000);
+  assert.equal(fifteen.ai.dailyTokenBudget, 1000000);
+  const capped = sanitize({ ai: { minIntervalMin: 0.05, maxPerHour: 999, maxPerDay: 9999, dailyTokenBudget: 9999999 } });
+  assert.equal(capped.ai.minIntervalMin, MIN_INTERVAL_MIN);
+  assert.equal(capped.ai.maxPerHour, 360);
+  assert.equal(capped.ai.maxPerDay, 3000);
+  assert.equal(capped.ai.dailyTokenBudget, 2000000);
 });

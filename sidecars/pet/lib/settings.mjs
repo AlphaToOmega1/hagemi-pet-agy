@@ -65,6 +65,8 @@ const customSizePx = (value, fallback) => {
 };
 
 export const MAX_MODELS = 8;
+export const MIN_INTERVAL_SEC = 10;
+export const MIN_INTERVAL_MIN = MIN_INTERVAL_SEC / 60;
 // Model names in order, each once; an empty or unreadable list keeps what was there.
 const names = (value, fallback) => {
   if (!Array.isArray(value)) return fallback;
@@ -144,10 +146,10 @@ export function sanitize(input = {}, base = DEFAULTS) {
       enabled: bool(ai.enabled, base.ai.enabled),
       models: names(ai.models, [...base.ai.models]),
       fallbackToOthers: bool(ai.fallbackToOthers, base.ai.fallbackToOthers),
-      minIntervalMin: number(ai.minIntervalMin, 1, 1440, base.ai.minIntervalMin),
-      maxPerHour: number(ai.maxPerHour, 0, 60, base.ai.maxPerHour),
-      maxPerDay: number(ai.maxPerDay, 0, 500, base.ai.maxPerDay),
-      dailyTokenBudget: number(ai.dailyTokenBudget, 0, 500000, base.ai.dailyTokenBudget),
+      minIntervalMin: number(ai.minIntervalMin, MIN_INTERVAL_MIN, 1440, base.ai.minIntervalMin),
+      maxPerHour: Math.round(number(ai.maxPerHour, 0, 360, base.ai.maxPerHour)),
+      maxPerDay: Math.round(number(ai.maxPerDay, 0, 3000, base.ai.maxPerDay)),
+      dailyTokenBudget: number(ai.dailyTokenBudget, 0, 2000000, base.ai.dailyTokenBudget),
       pauseBelowQuota: number(ai.pauseBelowQuota, 0, 1, base.ai.pauseBelowQuota),
       contextLevel: oneOf(ai.contextLevel, ['minimal', 'titles', 'snippets'], base.ai.contextLevel),
       onlyWhenFocused: bool(ai.onlyWhenFocused, base.ai.onlyWhenFocused),

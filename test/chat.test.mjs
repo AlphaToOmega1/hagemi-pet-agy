@@ -246,3 +246,31 @@ test('one message at a time, and empty ones are ignored', async () => {
   chat.clear();
   assert.deepEqual(chat.state().messages, []);
 });
+
+test('seeding a past AI remark brings its text and context summary into follow-up chat prompts', async () => {
+  const { chat, calls, changes } = harness();
+  const remark = {
+    id: 'rem-1',
+    at: 123456,
+    situation: 'A big agent task just finished',
+    facts: ['Chat title: Refactor auth', 'Tool calls: 12'],
+    text: 'Twelve tools and zero crashes, nya!',
+    mood: 'smug',
+    model: 'Gemini 4 Hydrogen (Low)',
+  };
+
+  const seeded = chat.seedRemark(remark);
+  assert.equal(seeded.role, 'model');
+  assert.equal(seeded.remarkId, 'rem-1');
+  assert.deepEqual(seeded.remark.facts, ['Chat title: Refactor auth', 'Tool calls: 12']);
+  assert.equal(changes.length, 1);
+
+  // Clicking reply twice on the same remark does not duplicate the last message.
+  chat.seedRemark(remark);
+  assert.equal(chat.state().messages.length, 1);
+
+  await chat.send({ text: 'Wait, which file took the longest?' });
+  const prompt = calls.at(-1).body.prompt;
+  assert.match(prompt, /\[Context Hagemi saw when making the remark below: A big agent task just finished \| Chat title: Refactor auth \| Tool calls: 12\]/);
+  assert.match(prompt, /Hagemi: Twelve tools and zero crashes, nya!\nBig cat: Wait, which file took the longest\?\nHagemi:$/);
+});

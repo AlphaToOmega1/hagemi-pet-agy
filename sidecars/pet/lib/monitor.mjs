@@ -82,6 +82,8 @@ const TAIL_STEPS = 40;
 const MAX_PENDING_LAG = 6;
 // How long the tail of a chat that just finished is kept, so a quick command after it is told apart.
 const QUICK_LOOK_MS = 120000;
+const MAX_RECENT_TURNS = 12;
+const MAX_RECENT_TOOLS = 6;
 
 const stepType = raw => String(raw || '').replace(/^CORTEX_STEP_TYPE_/, '');
 const stepStatus = raw => String(raw || '').replace(/^CORTEX_STEP_STATUS_/, '');
@@ -188,28 +190,39 @@ export function findPendingCompaction(steps, baseOffset = 0) {
 
 export class StepTail {
   // since: on the first read, steps older than this are context and report nothing.
-  constructor(ls, id, { offset = 0, since = Infinity, onError, onSuccess } = {}) {
+  // eventFrom: steps before this index populate context (turns, tools) without emitting events.
+  constructor(ls, id, { offset = 0, since = Infinity, eventFrom = 0, onError, onSuccess } = {}) {
     this.ls = ls;
     this.id = id;
     this.offset = Math.max(0, Number(offset) || 0);
     this.since = since;
+    this.eventFrom = Math.max(0, Number(eventFrom) || 0);
     this.onError = onError;
     this.onSuccess = onSuccess;
     this.primed = false;
     this.seen = new Set();
     this.lastKnownSteps = this.offset;
     this.lastTool = null;
+    this.recentTools = [];
     this.toolCount = 0;
     this.errors = 0;
     this.contextTokens = 0;
     this.lastUserText = '';
     this.lastAgentText = '';
+    this.turns = [];
     // Compaction in the current turn: reported once, whether /compact or the agent started it.
     this.turnCompacted = false;
     // Latest full compaction with no subsequent planner response yet; cleared on the next reply.
     this.compaction = null;
     this.lastStepAt = 0;
     this.errored = false;
+  }
+
+  recordTurn(role, text) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    this.turns.push({ role, text: clean });
+    if (this.turns.length > MAX_RECENT_TURNS) this.turns.splice(0, this.turns.length - MAX_RECENT_TURNS);
   }
 
   // Returns events found since the last read.
@@ -249,7 +262,9 @@ export class StepTail {
       if (!isFinal(step?.status)) continue;
       this.seen.add(index);
       const stepAt = Date.parse(step.metadata?.createdAt || '') || 0;
-      for (const event of this.ingest(step, index)) if (!first || stepAt >= this.since) events.push(event);
+      for (const event of this.ingest(step, index)) {
+        if (index >= this.eventFrom && (!first || stepAt >= this.since)) events.push(event);
+      }
     }
     const end = base + steps.length;
     const floor = end - MAX_PENDING_LAG;
@@ -272,12 +287,15 @@ export class StepTail {
     this.lastStepAt = Date.parse(step?.metadata?.createdAt || '') || Date.now();
     if (type === 'USER_INPUT') {
       const text = userInputText(step.userInput);
+      const compact = isCompactInput(step.userInput, text);
       if (text) this.lastUserText = text;
+      if (text && !compact) this.recordTurn('user', text);
       this.toolCount = 0;
+      this.recentTools = [];
       this.errors = 0;
       this.turnCompacted = false;
       // A manual /compact finishes within a second or two: she hops on as it starts, not after.
-      if (isCompactInput(step.userInput, text)) {
+      if (compact) {
         this.turnCompacted = true;
         events.push({ type: 'compact', phase: 'start' });
       } else if (this.compaction && done) {
@@ -301,11 +319,18 @@ export class StepTail {
       const context = (Number(usage?.inputTokens) || 0) + (Number(usage?.cacheReadTokens) || 0);
       if (context) this.contextTokens = context;
       const text = step.plannerResponse?.modifiedResponse || step.plannerResponse?.response;
-      if (text) this.lastAgentText = String(text);
+      if (text) {
+        this.lastAgentText = String(text);
+        this.recordTurn('agent', this.lastAgentText);
+      }
       for (const call of step.plannerResponse?.toolCalls || []) {
         const category = toolCategory(call.name);
         if (category) {
           this.lastTool = call.name;
+          if (this.recentTools.at(-1) !== call.name) {
+            this.recentTools.push(call.name);
+            if (this.recentTools.length > MAX_RECENT_TOOLS) this.recentTools.shift();
+          }
           this.toolCount++;
           events.push({ type: 'tool', name: call.name, category });
         }
@@ -365,7 +390,7 @@ export class Monitor {
   tailFor(conversation, { before = null, firstPoll = false, now = this.now() } = {}) {
     let tail = this.tails.get(conversation.id);
     if (!tail) {
-      let offset, since;
+      let offset, since, eventFrom = 0;
       if (firstPoll) {
         const fromUser = conversation.userInputStep > 0
           && conversation.userInputStep <= conversation.steps
@@ -373,7 +398,9 @@ export class Monitor {
         offset = fromUser ? conversation.userInputStep : Math.max(0, conversation.steps - TAIL_STEPS);
         since = Infinity;
       } else if (before && before.steps <= conversation.steps) {
-        offset = Math.max(before.steps, conversation.steps - TAIL_STEPS);
+        // Pull trailing history for recent-turn context, while only emitting events from new steps.
+        offset = Math.max(0, conversation.steps - TAIL_STEPS);
+        eventFrom = before.steps;
         since = 0;
       } else if (before) {
         offset = Math.max(0, conversation.steps - TAIL_STEPS);
@@ -382,10 +409,21 @@ export class Monitor {
         offset = Math.max(0, conversation.steps - TAIL_STEPS);
         since = 0;
       }
-      tail = this.tailFactory(conversation.id, { offset, since });
+      tail = this.tailFactory(conversation.id, { offset, since, eventFrom });
       this.tails.set(conversation.id, tail);
     }
     return tail;
+  }
+
+  shownConversation(conversations = this.conversations) {
+    const all = conversations ? [...conversations.values()] : [];
+    const roots = all.filter(c => c.status === 'running' && !c.parentId);
+    const primary = roots.slice().sort((a, b) => b.modifiedAt - a.modifiedAt)[0];
+    const looked = c => Math.max(c.viewedAt, c.userInputAt);
+    const chats = all.filter(c => !c.parentId);
+    const pinned = this.hostFocus ? conversations?.get(this.hostFocus) : null;
+    return this.hostFocus === '' ? null : pinned || chats.filter(looked).sort((a, b) => looked(b) - looked(a))[0]
+      || primary || chats.sort((a, b) => b.modifiedAt - a.modifiedAt)[0] || null;
   }
 
   async poll() {
@@ -419,6 +457,8 @@ export class Monitor {
           event.errors = tail.errors;
           event.agentText = tail.lastAgentText;
           event.userText = tail.lastUserText;
+          event.recentTurns = tail.turns ? tail.turns.slice() : [];
+          event.recentTools = tail.recentTools ? tail.recentTools.slice() : [];
         }
         this.starts.delete(event.id);
       }
@@ -456,11 +496,19 @@ export class Monitor {
       }
     }
 
+    // Prime the focused idle conversation once so idle remarks and double-clicks know its recent turns.
+    const shown = this.shownConversation(next);
+    if (shown && shown.status !== 'running' && shown.steps > 0 && !this.tails.has(shown.id)) {
+      const tail = this.tailFactory(shown.id, { offset: Math.max(0, shown.steps - TAIL_STEPS), since: Infinity, eventFrom: shown.steps });
+      this.tails.set(shown.id, tail);
+      await tail.read(shown.steps);
+    }
+
     // Forget tails of finished conversations so a long session does not accumulate them. A recent
     // one is kept a little longer, so a second quick command does not report the first again.
     for (const id of this.tails.keys()) {
       const conversation = next.get(id);
-      if (conversation?.status === 'running' || events.some(e => e.id === id)) continue;
+      if (conversation?.status === 'running' || events.some(e => e.id === id) || (shown && id === shown.id)) continue;
       if (conversation && now - conversation.modifiedAt < QUICK_LOOK_MS) continue;
       this.tails.delete(id);
     }
@@ -481,13 +529,11 @@ export class Monitor {
     // pane is told the open conversation only once, when it loads, so it cannot follow tab switches;
     // the app's view time does. An agent working in another tab does not take the panel over.
     // Without any view or input times, the busiest running one or the last one touched.
-    const looked = c => Math.max(c.viewedAt, c.userInputAt);
-    const chats = all.filter(c => !c.parentId);
-    const pinned = this.hostFocus ? conversations?.get(this.hostFocus) : null;
-    const shown = this.hostFocus === '' ? null : pinned || chats.filter(looked).sort((a, b) => looked(b) - looked(a))[0]
-      || primary || chats.sort((a, b) => b.modifiedAt - a.modifiedAt)[0];
+    const shown = this.shownConversation(conversations);
     const tail = primary && this.tails.get(primary.id);
     const shownTail = shown ? this.tails.get(shown.id) : null;
+    const contextChat = primary || shown;
+    const contextTail = tail || shownTail;
     const longestRun = roots.reduce((longest, c) => Math.max(longest, now - (this.starts.get(c.id) || now)), 0);
     // Quiet tail while a turn is live: the model is thinking rather than using a tool.
     const stale = now - this.categoryAt > 12000;
@@ -495,9 +541,10 @@ export class Monitor {
       waiting: all.some(c => c.status === 'running' && c.waiting),
       running: roots.length,
       subagents: subagents.length,
-      title: primary?.title || '',
+      title: contextChat?.title || '',
       category: stale && this.category !== 'delegating' ? null : this.category,
       lastTool: tail?.lastTool || null,
+      recentTools: tail?.recentTools ? tail.recentTools.slice() : [],
       toolCount: tail?.toolCount || 0,
       contextTokens: tail?.contextTokens || 0,
       focus: shown ? {
@@ -506,8 +553,9 @@ export class Monitor {
       } : null,
       longestRunMs: longestRun,
       idleMs: roots.length || subagents.length ? 0 : now - this.lastActivityAt,
-      userText: tail?.lastUserText || '',
-      agentText: tail?.lastAgentText || '',
+      userText: contextTail?.lastUserText || '',
+      agentText: contextTail?.lastAgentText || '',
+      recentTurns: contextTail?.turns ? contextTail.turns.slice() : [],
       connected: this.healthy,
     };
   }

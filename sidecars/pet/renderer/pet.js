@@ -47,6 +47,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const bubble = make('div', 'bubble');
   const bubbleMark = make('span', 'mark', bubble);
   const bubbleText = make('span', 'text', bubble);
+  const bubbleReply = button('bubble-reply', bubble, '💬', event => {
+    event.stopPropagation();
+    const id = speech?.remarkId;
+    closeBubble();
+    if (id) followUpRemark(id);
+    else openChat('remarks');
+  });
   const hud = make('div', 'hud');
   const chat = make('div', 'chat');
   chat.setAttribute('role', 'dialog');
@@ -307,6 +314,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
     speech = { ...item, chars: Array.from(item.text), shown: 0, clock: 0, step: cjk ? 0.042 : 0.019, finished: 0, hold: item.ms || clamp(1900 + item.text.length * (cjk ? 110 : 48), 2900, 9500) };
     bubbleText.textContent = '';
     bubbleMark.textContent = item.ai ? '✦' : '';
+    bubble.dataset.ai = String(!!(item.ai && item.remarkId));
+    bubbleReply.title = t('remarks_bubble_reply', 'Reply in chat');
+    bubbleReply.setAttribute('aria-label', bubbleReply.title);
     bubble.classList.add('show');
     placeBubble();
     const mood = HAGEMI.MOODS[item.mood];
@@ -405,21 +415,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
       entry.appendChild(document.createTextNode(label));
       if (checked) make('span', 'check', entry).textContent = '✓';
     };
-    const segments = (icon, choices, chosen, pick) => {
-      const row = make('div', 'seg', menu);
-      make('span', 'icon', row).textContent = icon;
-      for (const [key, label] of choices) {
-        const choice = button('', row, label, () => { pick(key); openMenu(px, py); });
-        choice.setAttribute('aria-pressed', String(key === chosen));
-      }
-    };
     const divider = () => make('div', 'divider', menu);
-    item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat(), { lead: true });
+    item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat('chat'), { lead: true });
     item('🗨️', t('talk', 'Say something'), () => send({ type: 'talk' }));
     item('🤚', t('pat', 'Pat her head'), () => petted());
     item('💰', t('check_balance', 'Check quota & balance…'), () => openBalancePanel(true));
     divider();
-    segments('🌐', [['en', 'EN'], ['zhs', '中文'], ['auto', t('language_auto_short', 'Auto')]], settings.language, value => patch({ language: value }));
     const menuSliders = make('div', 'menu-sliders', menu);
     const mPet = createSliderBlock(menuSliders, {
       label: ui.pet_size || 'Pet size',
@@ -743,11 +744,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
       control.addEventListener('change', () => onChange(control.checked));
       return control;
     };
-    const number = (value, min, max, onChange) => {
+    const number = (value, min, max, onChange, step = null) => {
       const control = document.createElement('input');
       control.type = 'number';
       control.min = min;
       control.max = max;
+      if (step != null) control.step = step;
       control.value = value;
       control.addEventListener('change', () => onChange(Number(control.value)));
       return control;
@@ -871,10 +873,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
     }
     field(ui.ai_fallbackToOthers || 'If all of these fail, try other Gemini models', check(ai.fallbackToOthers !== false, value => patch({ ai: { fallbackToOthers: value } })));
     field(ui.ai_contextLevel || 'What she can see', select(ai.contextLevel, [['minimal', ui.context_minimal], ['titles', ui.context_titles], ['snippets', ui.context_snippets]], value => patch({ ai: { contextLevel: value } })));
-    field(ui.ai_minIntervalMin || 'Minutes between', number(ai.minIntervalMin, 1, 1440, value => patch({ ai: { minIntervalMin: value } })));
-    field(ui.ai_maxPerHour || 'Max per hour', number(ai.maxPerHour, 0, 60, value => patch({ ai: { maxPerHour: value } })));
-    field(ui.ai_maxPerDay || 'Max per day', number(ai.maxPerDay, 0, 500, value => patch({ ai: { maxPerDay: value } })));
-    field(ui.ai_dailyTokenBudget || 'Daily token budget', number(ai.dailyTokenBudget, 0, 500000, value => patch({ ai: { dailyTokenBudget: value } })));
+    field(ui.ai_minIntervalMin || 'Seconds between', number(Math.round((ai.minIntervalMin ?? 2) * 60), 10, 86400, value => patch({ ai: { minIntervalMin: Math.round(value) / 60 } }), 5));
+    field(ui.ai_maxPerHour || 'Max per hour', number(ai.maxPerHour, 0, 360, value => patch({ ai: { maxPerHour: value } })));
+    field(ui.ai_maxPerDay || 'Max per day', number(ai.maxPerDay, 0, 3000, value => patch({ ai: { maxPerDay: value } })));
+    field(ui.ai_dailyTokenBudget || 'Daily token budget', number(ai.dailyTokenBudget, 0, 2000000, value => patch({ ai: { dailyTokenBudget: value } })));
     field(ui.ai_pauseBelowQuota || 'Stop below quota %', number(Math.round((ai.pauseBelowQuota ?? 0.1) * 100), 0, 100, value => patch({ ai: { pauseBelowQuota: value / 100 } })));
     field(ui.ai_onlyWhenFocused || 'Only when focused', check(ai.onlyWhenFocused, value => patch({ ai: { onlyWhenFocused: value } })));
     const persona = document.createElement('textarea');
@@ -954,6 +956,33 @@ HAGEMI.boot = async function boot(send, options = {}) {
 
   // ---- Chat -----------------------------------------------------------------------------
   let chatState = { messages: [], busy: false, model: '' }, chatBuilt = null, lookArmed = false, capturing = false, chatSpot = null, shownModel = '';
+  let chatTab = 'chat', remarksState = [], unreadRemarks = false, remarksInitialized = false, lastChatMsgId = '';
+  const openRemarkDetails = new Set();
+  function followUpRemark(id) {
+    if (!id) return;
+    send({ type: 'chat_followup', id });
+    openChat('chat');
+  }
+  function formatRemarkTime(at) {
+    if (!Number.isFinite(at)) return '';
+    const d = new Date(at), now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    return sameDay
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+  function buildRemarkContext(parent, info, className, detailKey) {
+    const facts = Array.isArray(info?.facts) ? info.facts : [];
+    const situation = info?.situation || '';
+    if (!situation && !facts.length) return;
+    const details = make('details', className, parent);
+    if (detailKey && openRemarkDetails.has(detailKey)) details.open = true;
+    if (detailKey) details.addEventListener('toggle', () => { if (details.open) openRemarkDetails.add(detailKey); else openRemarkDetails.delete(detailKey); });
+    make('summary', '', details).textContent = t('remarks_context', 'What I saw');
+    const body = make('div', 'remark-ctx-body', details);
+    if (situation) make('div', 'remark-sit', body).textContent = situation;
+    for (const fact of facts) make('div', 'remark-fact', body).textContent = fact;
+  }
   function buildChat() {
     const head = make('div', 'chat-head', chat);
     const avatar = make('div', 'chat-avatar', head);
@@ -967,10 +996,17 @@ HAGEMI.boot = async function boot(send, options = {}) {
     make('span', 'chat-model-caret', model).textContent = '▾';
     const picker = make('select', 'chat-model-pick', model);
     listen(picker, 'change', () => { if (picker.value) send({ type: 'chat_model', model: picker.value }); });
-    const clear = button('chat-btn', head, '🧹', () => send({ type: 'chat_clear' }));
+    const clear = button('chat-btn', head, '🧹', () => send({ type: chatTab === 'remarks' ? 'remarks_clear' : 'chat_clear' }));
     const close = button('chat-btn close', head, '×', closeChat);
+    const tabs = make('div', 'chat-tabs', chat);
+    tabs.setAttribute('role', 'tablist');
+    const tabChat = button('chat-tab', tabs, '', () => { chatTab = 'chat'; renderChat(); setTimeout(() => input.focus(), 0); });
+    tabChat.setAttribute('role', 'tab');
+    const tabRemarks = button('chat-tab', tabs, '', () => { chatTab = 'remarks'; unreadRemarks = false; renderChat(); });
+    tabRemarks.setAttribute('role', 'tab');
     const log = make('div', 'chat-log', chat);
     log.setAttribute('aria-live', 'polite');
+    const remarksLog = make('div', 'remarks-log', chat);
     const compose = make('div', 'chat-compose', chat);
     const tools = make('div', 'chat-tools', compose);
     const look = button('look', tools, '', () => { lookArmed = !lookArmed; renderChat(); input.focus(); });
@@ -1003,7 +1039,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     listen(head, 'pointerup', endDrag);
     listen(head, 'pointercancel', endDrag);
     portrait(face, 'idle', true);
-    return { avatar, dot, name, model, modelText, picker, clear, close, log, look, hint, input, go };
+    return { avatar, dot, name, model, modelText, picker, clear, close, tabChat, tabRemarks, log, remarksLog, compose, look, hint, input, go };
   }
   function placeChat() {
     const width = chat.offsetWidth, height = chat.offsetHeight;
@@ -1015,18 +1051,20 @@ HAGEMI.boot = async function boot(send, options = {}) {
     chatSpot = { left: clamp(chatSpot.left, 8, Math.max(8, viewW() - width - 8)), top: clamp(chatSpot.top, 8, Math.max(8, viewH() - height - 8)) };
     chat.style.transform = `translate3d(${chatSpot.left}px, ${chatSpot.top}px, 0)`;
   }
-  function openChat() {
+  function openChat(tab = null) {
     closeBalancePanel();
     chatBuilt ||= buildChat();
     closeMenu();
     hideHud();
+    if (tab === 'chat' || tab === 'remarks') chatTab = tab;
+    if (chatTab === 'remarks') unreadRemarks = false;
     const wasOpen = chatOpen();
     chat.classList.add('show');
     renderChat();
     if (!wasOpen) placeChat();
     syncDesktop();
     // Focus once the desktop window may take it.
-    setTimeout(() => chatBuilt.input.focus(), desk ? 60 : 0);
+    if (chatTab === 'chat') setTimeout(() => chatBuilt.input.focus(), desk ? 60 : 0);
   }
   function closeChat() {
     if (!chatOpen()) return;
@@ -1044,18 +1082,56 @@ HAGEMI.boot = async function boot(send, options = {}) {
     c.go.title = t('chat_send', 'Send');
     c.go.setAttribute('aria-label', t('chat_send', 'Send'));
     c.input.placeholder = t('chat_placeholder', 'Say something to Hagemi…');
-    c.clear.disabled = waiting || !chatState.messages.length;
+    if (chatTab === 'remarks') {
+      c.clear.disabled = !remarksState.length;
+      c.clear.title = t('remarks_clear', 'Clear comment history');
+      c.clear.setAttribute('aria-label', c.clear.title);
+    } else {
+      c.clear.disabled = waiting || !chatState.messages.length;
+      c.clear.title = t('chat_clear', 'Clear');
+      c.clear.setAttribute('aria-label', c.clear.title);
+    }
     c.dot.dataset.busy = String(waiting);
+  }
+  function renderRemarks() {
+    const c = chatBuilt;
+    const prevScroll = c.remarksLog.scrollTop;
+    c.remarksLog.replaceChildren();
+    if (!remarksState.length) {
+      const empty = make('div', 'chat-empty', c.remarksLog);
+      portrait(make('canvas', '', empty), 'thinking', false);
+      make('div', '', empty).textContent = t('remarks_empty', 'No AI remarks yet!');
+      return;
+    }
+    for (const item of remarksState) {
+      const cardEl = make('div', 'remark-card', c.remarksLog);
+      const meta = make('div', 'remark-meta', cardEl);
+      make('span', 'remark-time', meta).textContent = formatRemarkTime(item.at);
+      if (item.model) make('span', 'remark-model', meta).textContent = `✦ ${item.model}`;
+      make('div', 'remark-text', cardEl).textContent = item.text;
+      buildRemarkContext(cardEl, item, 'remark-ctx', item.id);
+      const foot = make('div', 'remark-foot', cardEl);
+      const replyBtn = button('remark-reply', foot, t('remarks_reply', '💬 Reply'), () => followUpRemark(item.id));
+      replyBtn.disabled = !!chatState.busy;
+    }
+    c.remarksLog.scrollTop = prevScroll;
   }
   function renderChat() {
     if (!chatBuilt) return;
     const c = chatBuilt;
     c.name.textContent = t('chat_title', 'Hagemi');
-    c.clear.title = t('chat_clear', 'Clear');
-    c.clear.setAttribute('aria-label', t('chat_clear', 'Clear'));
     c.close.title = t('close', 'Close');
     c.close.setAttribute('aria-label', t('close', 'Close'));
     c.hint.textContent = t('chat_hint', '');
+    const onRemarks = chatTab === 'remarks';
+    c.tabChat.setAttribute('aria-selected', String(!onRemarks));
+    c.tabChat.textContent = `💬 ${t('chat_tab_chat', 'Chat')}`;
+    c.tabRemarks.setAttribute('aria-selected', String(onRemarks));
+    c.tabRemarks.dataset.news = String(unreadRemarks && !onRemarks);
+    c.tabRemarks.textContent = `📜 ${t('chat_tab_remarks', 'Remarks')}${remarksState.length ? ` (${remarksState.length})` : ''}`;
+    c.log.hidden = onRemarks;
+    c.compose.hidden = onRemarks;
+    c.remarksLog.hidden = !onRemarks;
     // The model that will answer, which changes by itself when one runs out.
     const model = chatState.model || '';
     c.modelText.textContent = `✦ ${model}`;
@@ -1064,7 +1140,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
     renderModelPicker(model);
     if (shownModel && model !== shownModel) { c.model.classList.remove('changed'); void c.model.offsetWidth; c.model.classList.add('changed'); }
     shownModel = model;
+    if (onRemarks) {
+      renderRemarks();
+      renderChatControls();
+      return;
+    }
     const nearBottom = c.log.scrollHeight - c.log.scrollTop - c.log.clientHeight < 40;
+    const newestId = chatState.messages.at(-1)?.id || '';
     c.log.replaceChildren();
     if (!chatState.messages.length && !capturing) {
       const empty = make('div', 'chat-empty', c.log);
@@ -1079,8 +1161,11 @@ HAGEMI.boot = async function boot(send, options = {}) {
     for (const message of chatState.messages) {
       if (message.role === 'model' && message.switchedFrom) make('div', 'note', c.log).textContent = fillIn(t('chat_switched', '{from} is napping, so {to} answered'), { from: message.switchedFrom, to: message.model });
       if (message.role === 'error') { make('div', 'msg oops', c.log).textContent = `🙀 ${t(message.key, message.key)}`; continue; }
-      const bubbleEl = make('div', `msg ${message.role === 'user' ? 'you' : 'her'}`, c.log);
+      const fromRemark = message.role === 'model' && !!message.remark;
+      const bubbleEl = make('div', `msg ${message.role === 'user' ? 'you' : 'her'}${fromRemark ? ' from-remark' : ''}`, c.log);
+      if (fromRemark) make('div', 'msg-tag', bubbleEl).textContent = `✦ ${t('chat_from_remark', 'From AI remark')}`;
       if (message.text) bubbleEl.append(message.text);
+      if (fromRemark) buildRemarkContext(bubbleEl, message.remark, 'msg-ctx', `chat:${message.id}`);
       if (message.look) {
         if (message.text) bubbleEl.append(document.createElement('br'));
         make('span', 'badge', bubbleEl).textContent = t('chat_screen_badge', '📷 Screen attached');
@@ -1091,7 +1176,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
       for (let i = 0; i < 3; i++) make('span', '', typing);
       make('em', '', typing).textContent = capturing ? t('chat_peeking', 'Peeking at your screen…') : t('chat_thinking', 'Thinking…');
     }
-    if (nearBottom || chatState.busy) c.log.scrollTop = c.log.scrollHeight;
+    if (nearBottom || chatState.busy || (newestId && newestId !== lastChatMsgId)) c.log.scrollTop = c.log.scrollHeight;
+    lastChatMsgId = newestId;
     renderChatControls();
   }
   // Her list first, in its order, then every other model the app offers. Rebuilt only when the
@@ -1177,6 +1263,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
       }
     }
     renderChat();
+  }
+  function receiveRemarks(list) {
+    const prevTop = remarksState[0]?.id || '';
+    remarksState = Array.isArray(list) ? list : [];
+    const nextTop = remarksState[0]?.id || '';
+    if (remarksInitialized && nextTop && nextTop !== prevTop && !(chatOpen() && chatTab === 'remarks')) unreadRemarks = true;
+    remarksInitialized = true;
+    if (chatOpen()) renderChat();
   }
 
   // ---- Desktop window: mouse, focus and its tray --------------------------------------------
@@ -1595,11 +1689,15 @@ HAGEMI.boot = async function boot(send, options = {}) {
       case 'chat':
         receiveChat(message.chat || {});
         break;
+      case 'remarks':
+        receiveRemarks(message.remarks);
+        break;
       case 'captured':
         captured();
         break;
       case 'command':
-        if (message.name === 'chat') openChat();
+        if (message.name === 'chat') openChat('chat');
+        else if (message.name === 'remarks') openChat('remarks');
         else if (message.name === 'settings') openPanel();
         break;
       case 'facts':
@@ -1615,7 +1713,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         break;
       case 'say':
         if (settings.muted && !message.force) break;
-        speechQueue.push({ text: message.text, mood: message.mood, ai: message.ai, ms: message.ms, queuedAt: performance.now() });
+        speechQueue.push({ text: message.text, mood: message.mood, ai: message.ai, remarkId: message.remarkId || null, ms: message.ms, queuedAt: performance.now() });
         if (speechQueue.length > 2) speechQueue.shift();
         break;
       case 'models':
