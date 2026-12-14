@@ -45,13 +45,20 @@ window.__hagemiCall = json => {
   if (m.type === 'chat_send') { chatSend(m); return; }
   if (m.type === 'chat_clear') { chatDemo.messages = []; pushChat(); return; }
   if (m.type === 'chat_model') { demoModels = [m.model, ...demoModels.filter(name => name !== m.model)]; chatDemo.model = m.model; window.__hagemiPet?.receive({ t: 'settings', settings: { ai: { ...defaults.ai, models: demoModels } } }); pushChat(); return; }
-  if (m.type === 'settings' && m.patch?.ai?.models) { demoModels = m.patch.ai.models; chatDemo.model = demoModels[0]; pushChat(); }
+  if (m.type === 'settings' && m.patch) {
+    Object.assign(demoSettings, m.patch);
+    if (m.patch.ai?.models) { demoModels = m.patch.ai.models; chatDemo.model = demoModels[0]; pushChat(); }
+    const activeLang = demoSettings.language === 'auto' ? lang() : demoSettings.language;
+    window.__hagemiPet?.receive({ t: 'settings', settings: { ...demoSettings }, ui: UI[activeLang] || UI.en });
+    return;
+  }
   if (m.type === 'desktop') { deskAction(m.action); return; }
   console.log('[pet]', m);
   if (m.type === 'ready') boot();
 };
 const queue = [];
 const defaults = ${JSON.stringify(DEFAULTS)};
+const demoSettings = { ...defaults, position: { x: 0.68, y: 0.56 } };
 const UI = ${JSON.stringify(UI)};
 const SCRIPT = ${JSON.stringify(LINES)};
 const HUD = ${JSON.stringify(HUD)};
@@ -115,7 +122,7 @@ const lang = () => new URLSearchParams(location.search).get('lang') || 'en';
 const facts = { state: 'idle', quota: 'ok', stashLevel: 0.82, stashLabel: '82%', subagents: 0, hud: HUD[lang()] || HUD.en };
 const push = () => window.__hagemiPet && window.__hagemiPet.receive({ t: 'facts', ...facts });
 function boot() {
-  const wait = setInterval(() => { if (window.__hagemiPet) { clearInterval(wait); for (const item of queue.splice(0)) window.__hagemiPet.receive(item); window.__hagemiPet.receive({ t: 'hello', settings: { ...defaults, size: new URLSearchParams(location.search).get('size') || 'l', position: { x: 0.68, y: 0.56 } }, ui: UI[lang()] }); window.__hagemiPet.receive({ t: 'models', models: MODELS, usage: { calls: 3, tokens: 1640 } }); push(); pushChat(); pushDesk(); } }, 30);
+  const wait = setInterval(() => { if (window.__hagemiPet) { clearInterval(wait); for (const item of queue.splice(0)) window.__hagemiPet.receive(item); demoSettings.size = new URLSearchParams(location.search).get('size') || 'l'; window.__hagemiPet.receive({ t: 'hello', settings: { ...demoSettings }, ui: UI[lang()] }); window.__hagemiPet.receive({ t: 'models', models: MODELS, usage: { calls: 3, tokens: 1640 } }); push(); pushChat(); pushDesk(); } }, 30);
 }
 const groups = {
   'States': ${JSON.stringify(['idle', 'listening', 'thinking', 'deepthink', 'reading', 'writing', 'running', 'searching', 'drawing', 'delegating', 'compacting', 'asking', 'busy', 'swamped', 'tired', 'exhausted', 'resetSoon', 'sleeping', 'dizzy', 'petted', 'coaxed', 'annoyed', 'puffed', 'redhot', 'sulk', 'forgiven', 'happy', 'proud', 'oops', 'surprised', 'hum', 'float', 'stretch', 'yawn', 'gift', 'bye'])},

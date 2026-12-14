@@ -170,3 +170,10 @@ test('aggressive AI cadence settings allow 10–15 second intervals and higher c
   assert.equal(capped.ai.maxPerDay, 3000);
   assert.equal(capped.ai.dailyTokenBudget, 2000000);
 });
+
+test('winterOutfit defaults to false and sanitizes cleanly', () => {
+  assert.equal(DEFAULTS.winterOutfit, false);
+  assert.equal(sanitize({ winterOutfit: true }).winterOutfit, true);
+  assert.equal(sanitize({ winterOutfit: 'yes' }).winterOutfit, false);
+  assert.equal(sanitize({ winterOutfit: 1 }).winterOutfit, false);
+});

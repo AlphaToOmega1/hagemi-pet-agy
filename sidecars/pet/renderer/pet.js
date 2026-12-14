@@ -70,7 +70,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const fx = HAGEMI.createFx(backCanvas, frontCanvas);
   const animator = HAGEMI.createAnimator(fx);
 
-  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, quotaHoverDelayMs: 650, position: null };
+  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, winterOutfit: false, quotaHoverDelayMs: 650, position: null };
   let ui = {};
   let updateState = { phase: 'idle' }, updateCard = null;
   let desktopState = { supported: false }, deskCard = null;
@@ -92,7 +92,16 @@ HAGEMI.boot = async function boot(send, options = {}) {
 
   // ---- Art: requested over the sidecar bridge, one pose at a time --------------------------
   const blobs = new Map(), pendingArt = new Map(), poses = new Map(), building = new Map();
-  let current = null, previous = null, fade = 1, fadeStart = 0, wantedPose = null;
+  let current = null, previous = null, fade = 1, fadeStart = 0, wantedPose = null, activeOutfit = false;
+
+  function resolvePose(name) {
+    const winter = settings.winterOutfit && HAGEMI.outfits?.winter;
+    if (winter && winter[name]) {
+      const target = winter[name].alias || name;
+      return { cacheKey: `winter:${name}`, artPrefix: 'winter/', artName: target, info: winter[target] || winter[name] };
+    }
+    return { cacheKey: name, artPrefix: '', artName: name, info: HAGEMI.rigData[name] };
+  }
 
   function requestArt(name) {
     if (blobs.has(name)) return Promise.resolve(blobs.get(name));
@@ -117,34 +126,45 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const decode = blob => createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
 
   async function ensurePose(name) {
-    if (poses.has(name)) return poses.get(name);
-    if (building.has(name)) return building.get(name);
+    const { cacheKey, artPrefix, artName, info } = resolvePose(name);
+    if (poses.has(cacheKey)) return poses.get(cacheKey);
+    if (building.has(cacheKey)) return building.get(cacheKey);
     const job = (async () => {
-      const info = HAGEMI.rigData[name];
       if (!info) return null;
       const files = await Promise.all([
-        requestArt(name),
-        info.blink ? requestArt(`blink/${name}`) : null,
-        ...['tail', 'under', 'cut'].map(layer => (info.tailRect ? requestArt(`${layer}/${name}`) : null)),
+        requestArt(`${artPrefix}${artName}`),
+        info.blink ? requestArt(`${artPrefix}blink/${artName}`) : null,
+        ...['tail', 'under', 'cut'].map(layer => (info.tailRect ? requestArt(`${artPrefix}${layer}/${artName}`) : null)),
       ]);
       if (!files[0] || !running) return null;
       const layers = await Promise.all(files.map(blob => (blob ? decode(blob) : null)));
       const pose = rig.buildPose(name, ...layers, info);
       for (const layer of layers) layer?.close();
-      poses.set(name, pose);
+      poses.set(cacheKey, pose);
       // Keep only the poses in recent use on the GPU; the compressed art stays in memory.
       if (poses.size > POSE_CACHE) for (const [other, value] of poses) {
-        if (value !== current && value !== previous && other !== wantedPose) { rig.freePose(value); poses.delete(other); break; }
+        if (value !== current && value !== previous && other !== resolvePose(wantedPose).cacheKey) { rig.freePose(value); poses.delete(other); break; }
       }
       return pose;
-    })().finally(() => building.delete(name));
-    building.set(name, job);
+    })().finally(() => building.delete(cacheKey));
+    building.set(cacheKey, job);
     return job;
   }
   async function preloadClones() {
-    const art = await requestArt('idle');
+    const { artPrefix, artName } = resolvePose('idle');
+    const art = await requestArt(`${artPrefix}${artName}`);
     if (!art || !running) return;
     fx.setCloneImage(await createImageBitmap(art, { resizeWidth: 222, resizeHeight: 256, resizeQuality: 'high' }));
+  }
+  function applyOutfit() {
+    const next = !!settings.winterOutfit;
+    if (next === activeOutfit) return;
+    activeOutfit = next;
+    const target = wantedPose || 'idle';
+    wantedPose = null;
+    usePose(target);
+    preloadClones();
+    if (chatBuilt?.face) portrait(chatBuilt.face, 'idle', true);
   }
   function usePose(name) {
     if (wantedPose === name || !name) return;
@@ -163,7 +183,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
   // A small cut-out of a pose on a canvas: her face for the chat header, or all of her.
   async function portrait(canvas, name, face) {
-    const blob = await requestArt(name), info = HAGEMI.rigData[name];
+    const { artPrefix, artName, info } = resolvePose(name);
+    const blob = await requestArt(`${artPrefix}${artName}`);
     if (!blob || !info || !running) return;
     const bitmap = await createImageBitmap(blob);
     const ratio = Math.min(2, window.devicePixelRatio || 1), width = canvas.clientWidth || 40, height = canvas.clientHeight || 40;
@@ -792,6 +813,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.animation || 'Animation', select(s.animation, [['smooth', ui.animation_smooth], ['balanced', ui.animation_balanced], ['saver', ui.animation_saver]], value => patch({ animation: value })));
     field(ui.chattiness || 'Chattiness', select(s.chattiness, [['quiet', ui.chattiness_quiet], ['normal', ui.chattiness_normal], ['chatty', ui.chattiness_chatty]], value => patch({ chattiness: value })));
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
+    field(ui.winterOutfit || 'Festive winter outfit', check(s.winterOutfit, value => patch({ winterOutfit: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
 
@@ -1039,7 +1061,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     listen(head, 'pointerup', endDrag);
     listen(head, 'pointercancel', endDrag);
     portrait(face, 'idle', true);
-    return { avatar, dot, name, model, modelText, picker, clear, close, tabChat, tabRemarks, log, remarksLog, compose, look, hint, input, go };
+    return { avatar, face, dot, name, model, modelText, picker, clear, close, tabChat, tabRemarks, log, remarksLog, compose, look, hint, input, go };
   }
   function placeChat() {
     const width = chat.offsetWidth, height = chat.offsetHeight;
@@ -1649,6 +1671,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         ui = message.ui || ui;
         applySize();
         applyBubbleScale();
+        applyOutfit();
         placeInitial();
         applyVisibility();
         trayLabels();
@@ -1663,6 +1686,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         if (chatOpen()) renderChat();
         applySize();
         applyBubbleScale();
+        applyOutfit();
         applyVisibility();
         trayLabels();
         break;
