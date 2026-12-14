@@ -282,7 +282,9 @@ def cut_tail(image, entry, manual):
     top_channel = rgba[..., :3].max(axis=2)
     saturation = (top_channel - rgba[..., :3].min(axis=2)) / np.maximum(top_channel, 1)
     interior = morph(rgba[..., 3] > 200, -9)
-    other |= interior & (saturation < 0.2) & (top_channel > 140)
+    pale_sat = manual.get('paleSat', 0.2)
+    if pale_sat > 0:
+        other |= interior & (saturation < pale_sat) & (top_channel > 140)
     other |= interior & (rgba[..., 0] > rgba[..., 2] + 18) & (top_channel > 120)  # gold, skin, red ribbons
     if 'tailTop' in manual:
         other |= yy < manual['tailTop']
