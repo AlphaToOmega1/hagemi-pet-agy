@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { isAppWindow, profileDirectory } from '../sidecars/pet/lib/cdp.mjs';
+import { APP_DOCUMENT, isAppWindow, profileDirectory } from '../sidecars/pet/lib/cdp.mjs';
 import { REACTIONS } from '../sidecars/pet/lib/director.mjs';
 import { fill, LINES, pickLine, resolveLanguage, UI } from '../sidecars/pet/lib/lines.mjs';
 import { readArt, rendererSource } from '../sidecars/pet/lib/renderer-source.mjs';
@@ -208,6 +208,27 @@ test('she only ever enters the app window', () => {
   assert.equal(isAppWindow({ type: 'page', url: 'plugin://x/', webSocketDebuggerUrl: socket }, 9000), false);
   assert.equal(isAppWindow({ type: 'page', url: 'https://127.0.0.1:5000/', webSocketDebuggerUrl: 'ws://10.0.0.1:9000/x' }, 9000), false);
   assert.equal(isAppWindow({ type: 'page', url: 'not a url' }, 9000), false);
+});
+
+test('APP_DOCUMENT matches both plain and cache-busted /main.js scripts', () => {
+  const check = (hasConfig, srcs) => {
+    const querySelector = selector => {
+      const parts = selector.split(',').map(s => s.trim());
+      return srcs.find(src => parts.some(part => {
+        const exact = part.match(/^script\[src="([^"]+)"\]$/);
+        if (exact) return src === exact[1];
+        const prefix = part.match(/^script\[src\^="([^"]+)"\]$/);
+        if (prefix) return src.startsWith(prefix[1]);
+        return false;
+      })) || null;
+    };
+    return vm.runInNewContext(APP_DOCUMENT, { window: hasConfig ? { __APP_CONFIG__: {} } : {}, document: { querySelector } });
+  };
+  assert.equal(check(true, ['/main.js']), true);
+  assert.equal(check(true, ['/main.js?v=2247c7df']), true);
+  assert.equal(check(true, ['/main.js.map']), false);
+  assert.equal(check(true, ['/other.js']), false);
+  assert.equal(check(false, ['/main.js?v=2247c7df']), false);
 });
 
 test('profile folders per platform', () => {
