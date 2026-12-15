@@ -207,7 +207,9 @@ export class RendererBridge {
         const session = this.sessions.get(target.webSocketDebuggerUrl);
         if (session) continue;
         const attached = await this.attach(target);
-        if (this.paused || this.stopped) { attached?.close(); break; }
+        if (this.stopped) { attached?.close(); break; }
+        // Kept even if paused while she was mounting: the cleanup below takes her out of the page,
+        // where closing the connection alone would leave her behind.
         if (attached) this.sessions.set(target.webSocketDebuggerUrl, attached);
       }
       for (const session of this.sessions.values()) {
