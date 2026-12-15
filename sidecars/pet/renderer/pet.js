@@ -70,7 +70,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const fx = HAGEMI.createFx(backCanvas, frontCanvas);
   const animator = HAGEMI.createAnimator(fx);
 
-  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, winterOutfit: false, quotaHoverDelayMs: 650, position: null };
+  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, outfit: 'auto', quotaHoverDelayMs: 650, position: null };
   let ui = {};
   let updateState = { phase: 'idle' }, updateCard = null;
   let desktopState = { supported: false }, deskCard = null;
@@ -92,11 +92,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
 
   // ---- Art: requested over the sidecar bridge, one pose at a time --------------------------
   const blobs = new Map(), pendingArt = new Map(), poses = new Map(), building = new Map();
-  let current = null, previous = null, fade = 1, fadeStart = 0, wantedPose = null, activeOutfit = false;
+  let current = null, previous = null, fade = 1, fadeStart = 0, wantedPose = null, outfit = 'default';
 
   function resolvePose(name) {
-    const winter = settings.winterOutfit && HAGEMI.outfits?.winter;
-    if (winter && winter[name]) {
+    const winter = outfit === 'winter' && HAGEMI.outfits?.winter;
+    // A festival with no winter art of its own keeps its costume rather than a stand-in pose.
+    if (winter && winter[name] && !(winter[name].alias && name.startsWith('fest_'))) {
       const target = winter[name].alias || name;
       return { cacheKey: `winter:${name}`, artPrefix: 'winter/', artName: target, info: winter[target] || winter[name] };
     }
@@ -156,10 +157,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (!art || !running) return;
     fx.setCloneImage(await createImageBitmap(art, { resizeWidth: 222, resizeHeight: 256, resizeQuality: 'high' }));
   }
-  function applyOutfit() {
-    const next = !!settings.winterOutfit;
-    if (next === activeOutfit) return;
-    activeOutfit = next;
+  // The sidecar decides what she wears, since "automatic" follows the calendar.
+  function wear(next) {
+    if (!next || next === outfit) return;
+    outfit = next;
     const target = wantedPose || 'idle';
     wantedPose = null;
     usePose(target);
@@ -170,7 +171,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
     if (wantedPose === name || !name) return;
     wantedPose = name;
     ensurePose(name).then(pose => {
-      if (!pose || wantedPose !== name || current === pose) return;
+      // Art for the outfit she just took off may still arrive late.
+      if (!pose || wantedPose !== name || current === pose || poses.get(resolvePose(name).cacheKey) !== pose) return;
       previous = current;
       current = pose;
       // Her clickable outline follows the pose. The browser does the hit-testing, so it works
@@ -813,7 +815,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.animation || 'Animation', select(s.animation, [['smooth', ui.animation_smooth], ['balanced', ui.animation_balanced], ['saver', ui.animation_saver]], value => patch({ animation: value })));
     field(ui.chattiness || 'Chattiness', select(s.chattiness, [['quiet', ui.chattiness_quiet], ['normal', ui.chattiness_normal], ['chatty', ui.chattiness_chatty]], value => patch({ chattiness: value })));
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
-    field(ui.winterOutfit || 'Festive winter outfit', check(s.winterOutfit, value => patch({ winterOutfit: value })));
+    field(ui.outfit || 'Outfit', select(s.outfit || 'auto', [['auto', ui.outfit_auto], ['default', ui.outfit_default], ['winter', ui.outfit_winter]], value => patch({ outfit: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
 
@@ -1671,7 +1673,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         ui = message.ui || ui;
         applySize();
         applyBubbleScale();
-        applyOutfit();
+        wear(message.outfit);
         placeInitial();
         applyVisibility();
         trayLabels();
@@ -1686,7 +1688,6 @@ HAGEMI.boot = async function boot(send, options = {}) {
         if (chatOpen()) renderChat();
         applySize();
         applyBubbleScale();
-        applyOutfit();
         applyVisibility();
         trayLabels();
         break;
@@ -1725,6 +1726,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         else if (message.name === 'settings') openPanel();
         break;
       case 'facts':
+        wear(message.outfit);
         if (!sulking) animator.setState(message.state);
         animator.setMood({ quota: message.quota || 'ok', late: !!message.late, stashLevel: message.stashLevel ?? null, stashLabel: message.stashLabel || '', subagents: message.subagents || 0 });
         hudRows = message.hud || [];

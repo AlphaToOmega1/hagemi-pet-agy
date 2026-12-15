@@ -171,9 +171,8 @@ test('aggressive AI cadence settings allow 10–15 second intervals and higher c
   assert.equal(capped.ai.dailyTokenBudget, 2000000);
 });
 
-test('winterOutfit defaults to false and sanitizes cleanly', () => {
-  assert.equal(DEFAULTS.winterOutfit, false);
-  assert.equal(sanitize({ winterOutfit: true }).winterOutfit, true);
-  assert.equal(sanitize({ winterOutfit: 'yes' }).winterOutfit, false);
-  assert.equal(sanitize({ winterOutfit: 1 }).winterOutfit, false);
+test('the outfit defaults to automatic and only takes known choices', () => {
+  assert.equal(DEFAULTS.outfit, 'auto');
+  for (const outfit of ['auto', 'default', 'winter']) assert.equal(sanitize({ outfit }).outfit, outfit);
+  for (const outfit of ['summer', true, 1, null]) assert.equal(sanitize({ outfit }).outfit, 'auto');
 });
