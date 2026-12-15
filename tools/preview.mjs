@@ -61,8 +61,7 @@ window.__hagemiCall = json => {
 const queue = [];
 const defaults = ${JSON.stringify(DEFAULTS)};
 const demoSettings = { ...defaults, position: { x: 0.68, y: 0.56 } };
-${outfitFor}
-const wearing = () => outfitFor(demoSettings.outfit, new Date());
+const wearing = () => demoSettings.outfit === 'auto' ? '${outfitFor('auto', new Date())}' : demoSettings.outfit;
 const UI = ${JSON.stringify(UI)};
 const SCRIPT = ${JSON.stringify(LINES)};
 const HUD = ${JSON.stringify(HUD)};

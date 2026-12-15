@@ -99,12 +99,14 @@ const LUNAR = {
   fest_dragonboat: ['2027-06-09', '2028-05-28', '2029-06-16', '2030-06-05'],
   fest_midautumn: ['2027-09-15', '2028-10-03', '2029-09-22', '2030-09-12'],
 };
-// What she wears. Left on automatic, she dresses up from just before Christmas until a few days
-// into the new year; a choice made in settings always wins.
+
+// What she wears. Left on automatic, she dresses up from December 20 to February 20, which takes in
+// Christmas, New Year and usually Spring Festival. A choice made in settings always wins, so
+// changing her back during that time lasts.
 export function outfitFor(choice, date) {
   if (choice === 'winter' || choice === 'default') return choice;
   const month = date.getMonth() + 1, day = date.getDate();
-  return (month === 12 && day >= 20) || (month === 1 && day <= 5) ? 'winter' : 'default';
+  return (month === 12 && day >= 20) || month === 1 || (month === 2 && day <= 20) ? 'winter' : 'default';
 }
 
 export function festival(date) {
