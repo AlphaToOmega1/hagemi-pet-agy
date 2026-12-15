@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { RendererBridge } from '../sidecars/pet/lib/cdp.mjs';
 import { DesktopPet, desktopEnvironment, setupCommand } from '../sidecars/pet/lib/desktop-pet.mjs';
 import { archiveName, electronVersion, executableIn, findElectron, installElectron, parseChecksums } from '../sidecars/pet/lib/electron-setup.mjs';
 
@@ -199,4 +200,52 @@ test('when GitHub does not answer, the download goes to the mirror that did, wit
     assert.match(downloads[0], /npmmirror.com/, 'the mirror goes first');
     assert.match(downloads[1], /github.com/, 'GitHub is still a last try');
   } finally { done(); }
+});
+
+test('RendererBridge aborts an in-flight tick if paused before attaching or mounting', async () => {
+  let resolveTargets, attached = 0, mounted = 0;
+  const reported = [];
+  const bridge = new RendererBridge({ onWindows: count => reported.push(count) });
+  bridge.targets = () => new Promise(resolve => { resolveTargets = resolve; });
+  bridge.attach = async () => { attached++; return { close() {} }; };
+  bridge.mount = async () => { mounted++; };
+
+  const inFlight = bridge.tick();
+  bridge.setPaused(true);
+  resolveTargets([{ webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1' }]);
+  await inFlight;
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(attached, 0, 'must not attach once paused');
+  assert.equal(mounted, 0, 'must not mount once paused');
+  assert.equal(bridge.health.state, 'paused');
+  assert.deepEqual(reported, [0]);
+});
+
+test('RendererBridge removes a pet whose mount finishes after a pause', async () => {
+  const url = 'ws://127.0.0.1:9222/devtools/page/1';
+  const commands = [];
+  let finishAttach, closed = 0;
+  const session = {
+    url, contextId: 7, closed: false,
+    command: async (method, params) => { commands.push({ method, params }); return {}; },
+    close() { this.closed = true; closed++; },
+  };
+  const bridge = new RendererBridge({});
+  bridge.targets = async () => [{ webSocketDebuggerUrl: url }];
+  const attaching = new Promise(started => {
+    bridge.attach = () => { started(); return new Promise(resolve => { finishAttach = resolve; }); };
+  });
+
+  const inFlight = bridge.tick();
+  await attaching;
+  bridge.setPaused(true);
+  finishAttach(session);
+  await inFlight;
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.ok(commands.some(({ method, params }) => method === 'Runtime.evaluate' && params.contextId === 7 && params.expression.includes('dispose()')), 'she must be disposed in the page, not just disconnected');
+  assert.equal(closed, 1);
+  assert.equal(bridge.sessions.size, 0);
+  assert.equal(bridge.health.state, 'paused');
 });
