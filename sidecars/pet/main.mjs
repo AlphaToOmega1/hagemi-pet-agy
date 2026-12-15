@@ -10,7 +10,7 @@ import { fetchThirdPartyBalance } from './lib/balance.mjs';
 import { Chat } from './lib/chat.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
-import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
+import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
 import { fill, resolveLanguage, UI } from './lib/lines.mjs';
 import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
@@ -168,6 +168,8 @@ function hudRows() {
   return rows;
 }
 
+const wearing = () => outfitFor(settings.value.outfit, new Date());
+
 function publishFacts(force = false) {
   // She naps when neither the agents nor you have done anything for a while.
   // In the side pane she cannot see you type elsewhere, so only the agents' quiet counts there.
@@ -176,7 +178,7 @@ function publishFacts(force = false) {
   if (lastState === 'sleeping' && state !== 'sleeping') moment('wake');
   lastState = state;
   const message = {
-    t: 'facts', state, quota: quota.mood === 'empty' ? 'critical' : quota.mood, late: isLate(new Date()),
+    t: 'facts', state, quota: quota.mood === 'empty' ? 'critical' : quota.mood, late: isLate(new Date()), outfit: wearing(),
     subagents: facts.subagents, stashLevel: quota.level, stashLabel: quota.level == null ? '' : `${Math.round(quota.level * 100)}%`, hud: hudRows(),
   };
   const json = JSON.stringify(message);
@@ -556,7 +558,7 @@ function onPetMessage(message, from) {
           refreshPanes();
         }
       }
-      pets.post(from, { t: 'hello', settings: publicSettings(), ui: ui() });
+      pets.post(from, { t: 'hello', settings: publicSettings(), ui: ui(), outfit: wearing() });
       pets.post(from, { t: 'update', update: updater.state });
       pets.post(from, { t: 'desktop', desktop: desktop.status() });
       pets.post(from, { t: 'chat', chat: chat.state() });
@@ -661,7 +663,7 @@ function changeSettings(change) {
   const langChanged = language() !== beforeLang;
   const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
-  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || balanceChanged) {
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();
