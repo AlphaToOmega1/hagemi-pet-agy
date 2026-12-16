@@ -188,6 +188,27 @@ test('winter outfit covers every pose with sane landmarks and layers', () => {
   }
   const expected = direct.filter(pose => winterRig[pose].tailRect).map(pose => `${pose}.webp`).sort();
   for (const layer of ['tail', 'under', 'cut']) assert.deepEqual(readdirSync(join(WINTER, layer)).sort(), expected, `winter/${layer}`);
+  for (const edge of ['edge_left', 'edge_left_peek', 'edge_right', 'edge_right_peek']) {
+    assert.ok(winterRig[edge].blink, `winter/${edge} blink`);
+    assert.ok(winterRig[edge].tailRect, `winter/${edge} tail layer`);
+  }
+});
+
+test('winter outfit unlocks backpack nap during sleep and seasonal idle vignettes without leaking into default', () => {
+  let clock = 0;
+  const HAGEMI = loadBehavior(() => clock);
+  const animator = HAGEMI.createAnimator({ burst() {}, setStash() {}, setClones() {} });
+  const step = (dt = 1) => { clock += dt * 1000; return animator.update(dt, clock / 1000, { vx: 0, vy: 0 }); };
+
+  animator.setState('sleeping');
+  const defaultSleepPoses = new Set();
+  for (let i = 0; i < 60; i++) defaultSleepPoses.add(step(1).poseName);
+  assert.deepEqual([...defaultSleepPoses], ['sleeping']);
+
+  animator.setMood({ outfit: 'winter' });
+  const winterSleepPoses = new Set();
+  for (let i = 0; i < 60; i++) winterSleepPoses.add(step(1).poseName);
+  assert.deepEqual([...winterSleepPoses].sort(), ['greet_night', 'sleeping']);
 });
 
 test('the renderer source is one valid script', () => {

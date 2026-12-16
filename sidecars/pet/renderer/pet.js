@@ -161,6 +161,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   function wear(next) {
     if (!next || next === outfit) return;
     outfit = next;
+    animator.setMood({ outfit });
     const target = wantedPose || 'idle';
     wantedPose = null;
     usePose(target);
@@ -1491,22 +1492,31 @@ HAGEMI.boot = async function boot(send, options = {}) {
   }
 
   // ---- Touch: pokes, pats, shakes, a short temper -----------------------------------------
-  let annoyance = 0, rub = 0, lastRub = { x: 0, y: 0, at: 0 }, pettedUntil = 0, sulking = false;
+  let annoyance = 0, rub = 0, lastRub = { x: 0, y: 0, at: 0 }, pettedUntil = 0, petStreak = 0, lastPetAt = 0, sulking = false;
   const inHead = py => py < y - spriteH * 0.06;
   function petted() {
     const now = performance.now();
     if (sulking) {
       sulking = false;
       annoyance = 0;
+      petStreak = 0;
       animator.clearOverride('sulk');
       animator.override('coaxed', 1700, () => animator.override('forgiven', 2200));
       send({ type: 'touch', kind: 'coax' });
       return;
     }
+    petStreak = now - lastPetAt < 4500 ? petStreak + 1 : 1;
+    lastPetAt = now;
     if (now > pettedUntil) send({ type: 'touch', kind: 'pet' });
     pettedUntil = now + 2400;
-    animator.override('petted', 2400);
-    if (Math.random() < 0.5) fx.burst('hearts', STAGE.cx, 400, 3);
+    if (petStreak >= 3) {
+      petStreak = 0;
+      animator.override('coaxed', 2600);
+      fx.burst('hearts', STAGE.cx, 400, 4);
+    } else {
+      animator.override('petted', 2400);
+      if (Math.random() < 0.5) fx.burst('hearts', STAGE.cx, 400, 3);
+    }
     annoyance = Math.max(0, annoyance - 1.5);
   }
   function poked(head) {

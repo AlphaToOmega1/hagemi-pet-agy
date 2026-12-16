@@ -90,7 +90,7 @@ HAGEMI.createAnimator = function createAnimator(fx) {
   const P = { ...HAGEMI.REST }, target = { ...HAGEMI.REST };
   const zero = Object.fromEntries(Object.keys(HAGEMI.REST).map(key => [key, 0]));
   let state = 'idle', overrideState = null, overrideUntil = 0, overrideThen = null;
-  let mood = { quota: 'ok', late: false, stashLevel: null, stashLabel: '', subagents: 0, showStash: false };
+  let mood = { quota: 'ok', late: false, outfit: 'default', stashLevel: null, stashLabel: '', subagents: 0, showStash: false };
   let gestures = [];
   let poseIndex = 0, poseClock = 0, lastPoseState = null;
   // Accumulated, never computed as time * frequency: with that, easing the frequency after a state
@@ -119,7 +119,16 @@ HAGEMI.createAnimator = function createAnimator(fx) {
   }
 
   // Little scenes she plays when nothing else is going on.
-  const VIGNETTES = { hum: { ms: 5200, burst: 'notes' }, stretch: { ms: 2600, gesture: 'pop' }, yawn: { ms: 2600 }, float: { ms: 7200, burst: 'sparkles' } };
+  const VIGNETTES = {
+    hum: { ms: 6600, burst: 'notes' },
+    stretch: { ms: 2800, gesture: 'pop' },
+    yawn: { ms: 2800 },
+    float: { ms: 7200, burst: 'sparkles' },
+    forgiven: { ms: 5800, burst: 'hearts' },
+    greet_afternoon: { ms: 5200, burst: 'sparkles' },
+    fest_spring: { ms: 4200, gesture: 'hop', burst: 'sparkles' },
+    greet_night: { ms: 6400, gesture: 'flop' },
+  };
   function fidget() {
     const active = current(), S = HAGEMI.STATES[active] || {};
     nextFidget = active === 'idle' ? rand(13, 30) : rand(18, 40);
@@ -128,9 +137,14 @@ HAGEMI.createAnimator = function createAnimator(fx) {
       play(['earFlick', 'earFlickL', 'tailSwish'][(Math.random() * 3) | 0]);
       return;
     }
+    const winter = mood.outfit === 'winter';
     const pool = mood.quota === 'ok' && !mood.late
-      ? ['lookAround', 'earFlick', 'tailSwish', 'drift', 'hop', 'lookAround', 'hum', 'float', 'stretch']
-      : ['earFlick', 'stretch', 'yawn', 'yawn', 'lookAround', 'flop'];
+      ? (winter
+        ? ['lookAround', 'earFlick', 'tailSwish', 'hop', 'hum', 'hum', 'forgiven', 'greet_afternoon', 'stretch', 'float', 'fest_spring']
+        : ['lookAround', 'earFlick', 'tailSwish', 'drift', 'hop', 'hum', 'forgiven', 'greet_afternoon', 'float', 'stretch'])
+      : (winter
+        ? ['earFlick', 'stretch', 'yawn', 'hum', 'greet_night', 'lookAround', 'flop']
+        : ['earFlick', 'stretch', 'yawn', 'yawn', 'lookAround', 'flop']);
     const pick = pool[(Math.random() * pool.length) | 0];
     const scene = VIGNETTES[pick];
     if (scene) {
@@ -152,10 +166,12 @@ HAGEMI.createAnimator = function createAnimator(fx) {
 
     // Which painted pose.
     if (lastPoseState !== activeName) { lastPoseState = activeName; poseClock = 0; }
-    const poses = Array.isArray(S.pose) ? S.pose : [S.pose];
+    const poses = activeName === 'sleeping' && mood.outfit === 'winter'
+      ? ['sleeping', 'greet_night']
+      : Array.isArray(S.pose) ? S.pose : [S.pose];
     if (poses.length > 1) {
       poseClock += dt;
-      if (poseClock >= (S.swap || 30)) { poseClock = 0; poseIndex++; }
+      if (poseClock >= (S.swap || 45)) { poseClock = 0; poseIndex++; }
     }
     const poseName = poses[poseIndex % poses.length];
 
