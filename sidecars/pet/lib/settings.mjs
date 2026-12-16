@@ -36,10 +36,14 @@ export const DEFAULTS = Object.freeze({
   }),
   ai: Object.freeze({
     enabled: true,
+    provider: 'antigravity',
     // Tried in order for her comments and her chat: when one fails, the next answers.
     models: Object.freeze(['Gemini 4 Hydrogen (Low)']),
     // Once every listed model has failed, other Gemini models with quota may still answer.
     fallbackToOthers: true,
+    apiBaseUrl: '',
+    apiKey: '',
+    apiModel: '',
     minIntervalMin: 2,
     maxPerHour: 30,
     maxPerDay: 300,
@@ -57,6 +61,12 @@ const number = (value, low, high, fallback) => {
   return Number.isFinite(parsed) ? Math.min(high, Math.max(low, parsed)) : fallback;
 };
 const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
+const httpUrl = (value, fallback) => {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim().slice(0, 300);
+  if (!trimmed) return '';
+  return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed.replace(/\/+$/, '') : fallback;
+};
 const customSizePx = (value, fallback) => {
   if (value === null || value === 0) return 0;
   if (typeof value === 'string' && !value.trim()) return fallback;
@@ -64,7 +74,6 @@ const customSizePx = (value, fallback) => {
   if (!Number.isFinite(parsed)) return fallback;
   return parsed <= 0 ? 0 : Math.round(Math.min(500, Math.max(80, parsed)));
 };
-
 export const MAX_MODELS = 8;
 export const MIN_INTERVAL_SEC = 10;
 export const MIN_INTERVAL_MIN = MIN_INTERVAL_SEC / 60;
@@ -146,8 +155,12 @@ export function sanitize(input = {}, base = DEFAULTS) {
     },
     ai: {
       enabled: bool(ai.enabled, base.ai.enabled),
+      provider: oneOf(ai.provider, ['antigravity', 'openai', 'anthropic', 'gemini'], base.ai.provider),
       models: names(ai.models, [...base.ai.models]),
       fallbackToOthers: bool(ai.fallbackToOthers, base.ai.fallbackToOthers),
+      apiBaseUrl: httpUrl(ai.apiBaseUrl, base.ai.apiBaseUrl),
+      apiKey: typeof ai.apiKey === 'string' ? ai.apiKey.trim().slice(0, 300) : base.ai.apiKey,
+      apiModel: typeof ai.apiModel === 'string' ? ai.apiModel.trim().slice(0, 120) : base.ai.apiModel,
       minIntervalMin: number(ai.minIntervalMin, MIN_INTERVAL_MIN, 1440, base.ai.minIntervalMin),
       maxPerHour: Math.round(number(ai.maxPerHour, 0, 360, base.ai.maxPerHour)),
       maxPerDay: Math.round(number(ai.maxPerDay, 0, 3000, base.ai.maxPerDay)),

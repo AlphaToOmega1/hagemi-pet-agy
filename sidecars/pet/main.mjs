@@ -8,6 +8,7 @@ import { Brain, Budget, ModelResolver, selectRecentTurns } from './lib/brain.mjs
 import { RendererBridge } from './lib/cdp.mjs';
 import { fetchThirdPartyBalance } from './lib/balance.mjs';
 import { Chat } from './lib/chat.mjs';
+import { callCustomApi, isCustomApiConfigured } from './lib/custom-api.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
 import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
@@ -16,7 +17,7 @@ import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
 import { elsewhereMessage, PanelServer, panelPage } from './lib/panel.mjs';
 import { hagemiPaths } from './lib/paths.mjs';
-import { scrub } from './lib/persona.mjs';
+import { buildPrompt, parseReply, scrub } from './lib/persona.mjs';
 import { formatBalanceError, formatBalanceSpeech, formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
 import { RemarkLog } from './lib/remarks.mjs';
 import { readArt, rendererSource } from './lib/renderer-source.mjs';
@@ -59,10 +60,11 @@ let lastFactsJson = '', lastLoggedState = null, lastState = null;
 
 const language = () => resolveLanguage(settings.value.language, appLanguage);
 const ui = () => UI[language()];
-// Never send the plaintext API key back to renderer pages (CDP or side pane).
+// Never send plaintext API keys back to renderer pages (CDP, desktop, or side pane).
 const publicSettings = (value = settings.value) => ({
   ...value,
   balance: { ...value.balance, apiKey: '', hasApiKey: !!value.balance?.apiKey },
+  ai: { ...value.ai, apiKey: '', hasApiKey: !!value.ai?.apiKey },
 });
 const quotaOptions = () => ({ lowAt: settings.value.quota.lowAt, criticalAt: settings.value.quota.criticalAt, resetSoonMs: settings.value.quota.resetSoonMin * MINUTE });
 
@@ -628,6 +630,9 @@ function onPetMessage(message, from) {
       if (typeof desktopFloat === 'boolean' && desktopFloat !== settings.value.desktopFloat) desktopAction(desktopFloat ? 'resume' : 'pause');
       break;
     }
+    case 'ai_test':
+      testCustomApi(from, message.ai);
+      break;
     case 'presence':
       // Side panes being replaced by a floating pet still send one presence before sendAway disposes them.
       if (from.transport === panel && (from.away || (from.host !== 'desktop' && message.host !== 'desktop' && floatingWhere()))) break;
@@ -660,16 +665,51 @@ function changeSettings(change) {
   const beforeLang = language();
   settings.patch(change);
   const after = settings.value;
+  if (change.ai) brain.resetBackoff();
   const langChanged = language() !== beforeLang;
-  const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers;
+  const providerChanged = before.ai.provider !== after.ai.provider;
+  const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers || providerChanged;
+  const chatModelChanged = modelsChanged || before.ai.apiModel !== after.ai.apiModel;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
   if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();
   if (balanceChanged) { thirdPartyBalance = null; pollBalance(); }
-  if (modelsChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
+  if (chatModelChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
   publishFacts();
+}
+
+async function testCustomApi(target, override = null) {
+  if (override && typeof override === 'object') changeSettings({ ai: override });
+  const ai = settings.value.ai;
+  const lang = language();
+  if (ai.provider === 'antigravity' || !isCustomApiConfigured(ai)) {
+    pets.post(target, {
+      t: 'ai_test',
+      ok: false,
+      error: lang === 'zhs'
+        ? '请先选择自定义来源并填写模型名（官方地址需填 API Key）'
+        : 'Select a custom provider and fill in the model (and API key for default endpoints).',
+    });
+    return;
+  }
+  try {
+    const prompt = buildPrompt({
+      language: lang,
+      situation: lang === 'zhs' ? '用户正在测试自定义 API 连接' : 'The user is testing the custom API connection',
+      facts: [],
+      personaExtra: ai.personaExtra,
+    });
+    const res = await callCustomApi({
+      provider: ai.provider, baseUrl: ai.apiBaseUrl, apiKey: ai.apiKey, model: ai.apiModel, prompt, timeoutMs: 20000,
+    });
+    brain.resetBackoff();
+    const parsed = parseReply(res.text, lang);
+    pets.post(target, { t: 'ai_test', ok: true, preview: parsed?.line || res.text.slice(0, 80) });
+  } catch (error) {
+    pets.post(target, { t: 'ai_test', ok: false, error: String(error.message || error).slice(0, 200) });
+  }
 }
 
 async function sendModelChoices(target) {
