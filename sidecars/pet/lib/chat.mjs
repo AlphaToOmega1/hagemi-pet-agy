@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { candidateModels, classifyError, COOLDOWN_MS, resolveList } from './fallback.mjs';
+import { callCustomApi as defaultCallCustomApi, getCustomProviderConfig, validateCustomApiConfig } from './custom-api.mjs';
 import { fullWidthPunctuation, MOODS, PERSONA, scrub } from './persona.mjs';
 
 export { candidateModels, classifyError, COOLDOWN_MS };
@@ -120,8 +121,8 @@ export async function lookWithAgy({ prompt, image, model, tmpDir, run = execFile
 }
 
 export class Chat {
-  constructor({ ls, models, getSettings, getLanguage, getFacts = () => [], tmpDir, now = Date.now, log = () => {}, onChange = () => {}, look = lookWithAgy, onLook = () => {}, cooldowns = new Map() }) {
-    Object.assign(this, { ls, models, getSettings, getLanguage, getFacts, tmpDir, now, log, onChange, look, onLook, cooldowns });
+  constructor({ ls, models, callCustomApi = defaultCallCustomApi, getSettings, getLanguage, getFacts = () => [], tmpDir, now = Date.now, log = () => {}, onChange = () => {}, look = lookWithAgy, onLook = () => {}, cooldowns = new Map() }) {
+    Object.assign(this, { ls, models, callCustomApi, getSettings, getLanguage, getFacts, tmpDir, now, log, onChange, look, onLook, cooldowns });
     this.messages = [];
     // model id -> whether it really sees inline pictures, learned once per run.
     this.vision = new Map();
@@ -132,7 +133,10 @@ export class Chat {
 
   // Who answers next, as the header shows it: the last model that did, until another is put first.
   get model() {
-    const chosen = this.getSettings().ai.models[0] || '';
+    const ai = this.getSettings().ai || {};
+    const custom = getCustomProviderConfig(ai);
+    if (custom) return custom.model || custom.provider;
+    const chosen = ai.models?.[0] || '';
     if (chosen !== this.chosenModel) { this.chosenModel = chosen; this.activeModel = ''; }
     return this.activeModel || this.models.resolve(chosen)?.label || chosen;
   }
@@ -196,11 +200,31 @@ export class Chat {
     this.add({ role: 'user', text: clean, look: !!image });
     this.onChange(this.state());
     try {
-      await this.models.refresh().catch(() => {});
       const settings = this.getSettings();
-      const listed = resolveList(this.models, settings.ai.models);
-      const wanted = listed[0]?.label || settings.ai.models[0];
-      const candidates = candidateModels(this.models.configs, listed, this.cooldowns, this.now(), { others: settings.ai.fallbackToOthers });
+      const ai = settings.ai || {};
+      const isCustom = ai.provider && ai.provider !== 'antigravity';
+      if (isCustom) {
+        const check = validateCustomApiConfig(ai);
+        if (!check.ok) return this.fail(check.reason === 'invalid_url' ? 'chat_error_custom_url' : 'chat_error_custom_config');
+        const { config } = check;
+        try {
+          const reply = await this.askCustom(ai, config, image, language);
+          const modelLabel = config.model;
+          this.add({ role: 'model', text: reply.text, mood: reply.mood, model: modelLabel, switchedFrom: null });
+          return this.messages.at(-1);
+        } catch (error) {
+          this.log(`chat (${config.provider}/${config.model}): ${error.message}`);
+          const status = Number(error?.status) || 0;
+          if (status === 401 || status === 403) return this.fail('chat_error_custom_auth');
+          if (image && (status === 400 || status === 422)) return this.fail('chat_error_vision_unsupported');
+          if (status === 429) return this.fail('chat_error_custom_rate');
+          return this.fail('chat_error_custom_fail');
+        }
+      }
+      await this.models.refresh().catch(() => {});
+      const listed = resolveList(this.models, ai.models);
+      const wanted = listed[0]?.label || ai.models[0];
+      const candidates = candidateModels(this.models.configs, listed, this.cooldowns, this.now(), { others: ai.fallbackToOthers });
       if (!candidates.length) return this.fail('chat_error_none');
       for (const model of candidates) {
         try {
@@ -276,6 +300,39 @@ export class Chat {
       } finally { this.onLook(false, conversationId); }
     }
     const reply = parseChatReply(raw, language);
+    if (!reply) throw new Error('empty reply');
+    return reply;
+  }
+
+  async askCustom(ai, config, image, language) {
+    const zh = language === 'zhs';
+    const system = systemPrompt({ language, personaExtra: ai.personaExtra, facts: this.getFacts(language) });
+    const turns = this.messages.filter(message => message.role === 'user' || message.role === 'model').slice(-HISTORY_LIMIT)
+      .map(message => {
+        let text = message.text || (zh ? '（看看我的屏幕）' : '(look at my screen)');
+        if (message.remark && (message.remark.situation || message.remark.facts?.length)) {
+          const parts = [];
+          if (message.remark.situation) parts.push(message.remark.situation);
+          if (message.remark.facts?.length) parts.push(...message.remark.facts);
+          const note = zh
+            ? `[哈基米说出下面这句吐槽时看到的摘要：${parts.join('；')}]`
+            : `[Context Hagemi saw when making the remark below: ${parts.join(' | ')}]`;
+          text = `${note}\n${text}`;
+        }
+        return { role: message.role, text };
+      });
+    if (image && turns.length && turns.at(-1).role === 'user') turns[turns.length - 1] = { ...turns.at(-1), image };
+    const res = await this.callCustomApi({
+      provider: config.provider,
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      model: config.model,
+      system,
+      messages: turns,
+      maxTokens: 1024,
+      timeoutMs: REPLY_TIMEOUT_MS,
+    });
+    const reply = parseChatReply(res.text, language);
     if (!reply) throw new Error('empty reply');
     return reply;
   }

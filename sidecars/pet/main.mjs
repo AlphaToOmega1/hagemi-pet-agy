@@ -8,6 +8,7 @@ import { Brain, Budget, ModelResolver, selectRecentTurns } from './lib/brain.mjs
 import { RendererBridge } from './lib/cdp.mjs';
 import { fetchThirdPartyBalance } from './lib/balance.mjs';
 import { Chat } from './lib/chat.mjs';
+import { callCustomApi, redactSecrets, validateCustomApiConfig } from './lib/custom-api.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
 import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
@@ -16,7 +17,7 @@ import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
 import { elsewhereMessage, PanelServer, panelPage } from './lib/panel.mjs';
 import { hagemiPaths } from './lib/paths.mjs';
-import { scrub } from './lib/persona.mjs';
+import { buildPrompt, parseReply, scrub } from './lib/persona.mjs';
 import { formatBalanceError, formatBalanceSpeech, formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
 import { RemarkLog } from './lib/remarks.mjs';
 import { readArt, rendererSource } from './lib/renderer-source.mjs';
@@ -59,11 +60,18 @@ let lastFactsJson = '', lastLoggedState = null, lastState = null;
 
 const language = () => resolveLanguage(settings.value.language, appLanguage);
 const ui = () => UI[language()];
-// Never send the plaintext API key back to renderer pages (CDP or side pane).
-const publicSettings = (value = settings.value) => ({
-  ...value,
-  balance: { ...value.balance, apiKey: '', hasApiKey: !!value.balance?.apiKey },
-});
+// Never send plaintext API keys back to renderer pages (CDP, desktop, or side pane).
+const publicSettings = (value = settings.value) => {
+  const custom = {};
+  for (const [name, cfg] of Object.entries(value.ai?.custom || {})) {
+    custom[name] = { ...cfg, apiKey: '', hasApiKey: !!cfg?.apiKey };
+  }
+  return {
+    ...value,
+    balance: { ...value.balance, apiKey: '', hasApiKey: !!value.balance?.apiKey },
+    ai: { ...value.ai, custom },
+  };
+};
 const quotaOptions = () => ({ lowAt: settings.value.quota.lowAt, criticalAt: settings.value.quota.criticalAt, resetSoonMs: settings.value.quota.resetSoonMin * MINUTE });
 
 // She lives in one of three places: floating over the whole desktop in her own window once its
@@ -628,6 +636,9 @@ function onPetMessage(message, from) {
       if (typeof desktopFloat === 'boolean' && desktopFloat !== settings.value.desktopFloat) desktopAction(desktopFloat ? 'resume' : 'pause');
       break;
     }
+    case 'ai_test':
+      testCustomApi(from, message.ai, message.id);
+      break;
     case 'presence':
       // Side panes being replaced by a floating pet still send one presence before sendAway disposes them.
       if (from.transport === panel && (from.away || (from.host !== 'desktop' && message.host !== 'desktop' && floatingWhere()))) break;
@@ -661,15 +672,65 @@ function changeSettings(change) {
   settings.patch(change);
   const after = settings.value;
   const langChanged = language() !== beforeLang;
-  const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers;
+  const providerChanged = before.ai.provider !== after.ai.provider;
+  const customChanged = JSON.stringify(before.ai.custom) !== JSON.stringify(after.ai.custom);
+  const modelsChanged = JSON.stringify(before.ai.models) !== JSON.stringify(after.ai.models) || before.ai.fallbackToOthers !== after.ai.fallbackToOthers || providerChanged;
+  if (providerChanged || modelsChanged || customChanged || before.ai.enabled !== after.ai.enabled) brain.resetBackoff();
+  const chatModelChanged = modelsChanged || customChanged;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
   if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();
   if (balanceChanged) { thirdPartyBalance = null; pollBalance(); }
-  if (modelsChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
+  if (chatModelChanged) pets.broadcast({ t: 'chat', chat: chat.state() });
   publishFacts();
+}
+
+async function testCustomApi(target, override = null, id = null) {
+  const replyId = id != null ? { id } : {};
+  if (override && typeof override === 'object') changeSettings({ ai: override });
+  const ai = settings.value.ai;
+  const lang = language();
+  const check = validateCustomApiConfig(ai);
+  if (!check.ok) {
+    const error = check.reason === 'invalid_url'
+      ? (lang === 'zhs' ? 'API 地址必须以 http:// 或 https:// 开头' : 'API Base URL must start with http:// or https://.')
+      : (lang === 'zhs'
+        ? '请先选择自定义来源并填写模型名（官方地址需填 API Key）'
+        : 'Select a custom provider and fill in the model (and API key for default endpoints).');
+    pets.post(target, { t: 'ai_test', ...replyId, ok: false, error });
+    return;
+  }
+  const { config } = check;
+  try {
+    const prompt = buildPrompt({
+      language: lang,
+      situation: lang === 'zhs' ? '用户正在测试自定义 API 连接' : 'The user is testing the custom API connection',
+      facts: [],
+      personaExtra: ai.personaExtra,
+    });
+    const res = await callCustomApi({
+      provider: config.provider, baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, prompt, timeoutMs: 20000,
+    });
+    const parsed = parseReply(res.text, lang);
+    if (!parsed) {
+      pets.post(target, {
+        t: 'ai_test',
+        ...replyId,
+        ok: false,
+        error: lang === 'zhs'
+          ? '模型返回了空回复（思考模型可能耗尽了输出额度）'
+          : 'Model returned an empty reply (thinking models may have exhausted output tokens).',
+      });
+      return;
+    }
+    brain.resetBackoff();
+    pets.post(target, { t: 'ai_test', ...replyId, ok: true, preview: parsed.line });
+  } catch (error) {
+    const safe = redactSecrets(String(error.message || error), config.apiKey || process.env.HAGEMI_API_KEY || '').slice(0, 200);
+    pets.post(target, { t: 'ai_test', ...replyId, ok: false, error: safe });
+  }
 }
 
 async function sendModelChoices(target) {
