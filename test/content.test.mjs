@@ -73,7 +73,9 @@ test('her lines use no dashes and one name for the user', () => {
 function tailRun() {
   let clock = 0;
   const HAGEMI = loadBehavior(() => clock);
+  HAGEMI.STAGE = HAGEMI.STAGE || { cx: 320 };
   const animator = HAGEMI.createAnimator({ burst() {}, setStash() {}, setClones() {} });
+  animator.setReducedMotion(true);
   const dt = 1 / 60, still = { vx: 0, vy: 0 };
   // Hours of uptime: the bug this guards against grew with it.
   let t = 20000;
@@ -188,6 +190,50 @@ test('winter outfit covers every pose with sane landmarks and layers', () => {
   }
   const expected = direct.filter(pose => winterRig[pose].tailRect).map(pose => `${pose}.webp`).sort();
   for (const layer of ['tail', 'under', 'cut']) assert.deepEqual(readdirSync(join(WINTER, layer)).sort(), expected, `winter/${layer}`);
+  for (const edge of ['edge_left', 'edge_left_peek', 'edge_right', 'edge_right_peek']) {
+    assert.ok(winterRig[edge].blink, `winter/${edge} blink`);
+    assert.ok(winterRig[edge].tailRect, `winter/${edge} tail layer`);
+  }
+});
+
+test('outfit behavior data drives idle vignettes, late-only nap, and sleep pose rotation without leaking across outfits', () => {
+  let clock = 0;
+  const HAGEMI = loadBehavior(() => clock);
+  const { default: defRules, winter: winRules } = HAGEMI.OUTFIT_BEHAVIOR;
+
+  // Data-table assertions: seasonal/winter vignettes never leak into default or daytime low-quota pools.
+  assert.equal(defRules.idleVignettes.includes('fest_spring'), false);
+  assert.equal(defRules.lateVignettes.includes('greet_night'), false);
+  assert.equal(defRules.statePoses.sleeping, undefined);
+  assert.equal(winRules.idleVignettes.includes('fest_spring'), true);
+  assert.equal(winRules.lowVignettes.includes('greet_night'), false);
+  assert.equal(winRules.lateVignettes.includes('greet_night'), true);
+  assert.deepEqual([...winRules.statePoses.sleeping], ['sleeping', 'greet_night']);
+
+  HAGEMI.STAGE = HAGEMI.STAGE || { cx: 320 };
+  const animator = HAGEMI.createAnimator({ burst() {}, setStash() {}, setClones() {} });
+  animator.setReducedMotion(true);
+  const step = (dt = 1) => { clock += dt * 1000; return animator.update(dt, clock / 1000, { vx: 0, vy: 0 }); };
+
+  // Advance poseIndex in idle first, then enter sleeping under winter: poseIndex must reset so
+  // she always starts on 'sleeping' before rotating to 'greet_night' after the unified 30s swap.
+  animator.setMood({ outfit: 'winter' });
+  animator.setState('idle');
+  for (let i = 0; i < 36; i++) step(1);
+  animator.setState('sleeping');
+  assert.equal(step(1).poseName, 'sleeping');
+  const winterSleepPoses = new Set(['sleeping']);
+  for (let i = 0; i < 35; i++) winterSleepPoses.add(step(1).poseName);
+  assert.deepEqual([...winterSleepPoses].sort(), ['greet_night', 'sleeping']);
+
+  // Default outfit sleeping stays strictly ['sleeping'].
+  animator.setMood({ outfit: 'default' });
+  animator.setState('idle');
+  step(1);
+  animator.setState('sleeping');
+  const defaultSleepPoses = new Set();
+  for (let i = 0; i < 40; i++) defaultSleepPoses.add(step(1).poseName);
+  assert.deepEqual([...defaultSleepPoses], ['sleeping']);
 });
 
 test('the renderer source is one valid script', () => {
