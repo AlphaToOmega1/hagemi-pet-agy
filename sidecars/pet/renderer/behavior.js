@@ -112,6 +112,9 @@ HAGEMI.createAnimator = function createAnimator(fx) {
   let mood = { quota: 'ok', late: false, outfit: 'default', stashLevel: null, stashLabel: '', subagents: 0, showStash: false };
   let gestures = [];
   let poseIndex = 0, poseClock = 0, lastPoseState = null;
+  // Where the base state's pose rotation stood when a short override (an idle scene, a reaction)
+  // took over, so she picks it up again afterwards instead of always starting back on the first pose.
+  let pausedPose = null;
   // Accumulated, never computed as time * frequency: with that, easing the frequency after a state
   // change sweeps the phase at a rate proportional to her uptime, which reads as violent shaking.
   let tailPhase = 0;
@@ -189,7 +192,14 @@ HAGEMI.createAnimator = function createAnimator(fx) {
     const now = performance.now();
 
     // Which painted pose.
-    if (lastPoseState !== activeName) { lastPoseState = activeName; poseClock = 0; poseIndex = 0; }
+    if (lastPoseState !== activeName) {
+      if (lastPoseState === state) pausedPose = { name: state, index: poseIndex, clock: poseClock };
+      const resume = activeName === state && pausedPose?.name === state;
+      poseIndex = resume ? pausedPose.index : 0;
+      poseClock = resume ? pausedPose.clock : 0;
+      if (activeName === state) pausedPose = null;
+      lastPoseState = activeName;
+    }
     const outfitPoses = outfitBehavior().statePoses?.[activeName];
     const poses = outfitPoses || (Array.isArray(S.pose) ? S.pose : [S.pose]);
     if (poses.length > 1) {
@@ -297,7 +307,7 @@ HAGEMI.createAnimator = function createAnimator(fx) {
   return {
     update,
     play,
-    setState(name) { if (HAGEMI.STATES[name]) state = name; },
+    setState(name) { if (HAGEMI.STATES[name] && name !== state) { state = name; pausedPose = null; } },
     override(name, ms, then) {
       if (HAGEMI.STATES[name]) { overrideState = name; overrideUntil = performance.now() + ms; overrideThen = then || null; }
     },
