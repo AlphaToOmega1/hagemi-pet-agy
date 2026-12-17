@@ -236,6 +236,48 @@ test('outfit behavior data drives idle vignettes, late-only nap, and sleep pose 
   assert.deepEqual([...defaultSleepPoses], ['sleeping']);
 });
 
+test('idle scenes and reactions pause the idle pose rotation instead of restarting it', () => {
+  let clock = 0;
+  const HAGEMI = loadBehavior(() => clock);
+  HAGEMI.STAGE = HAGEMI.STAGE || { cx: 320 };
+  const animator = HAGEMI.createAnimator({ burst() {}, setStash() {}, setClones() {} });
+  animator.setReducedMotion(true);
+  const step = (dt = 1) => { clock += dt * 1000; return animator.update(dt, clock / 1000, { vx: 0, vy: 0 }); };
+  const swap = HAGEMI.STATES.idle.swap;
+
+  for (const outfit of ['default', 'winter']) {
+    animator.setMood({ outfit });
+    animator.setState('thinking');
+    step(1);
+    animator.setState('idle');
+
+    // An idle scene every 25s, shorter than one swap: every idle pose still gets its turn.
+    const seen = new Set();
+    for (let round = 0; round < 6; round++) {
+      for (let i = 0; i < 25; i++) seen.add(step(1).poseName);
+      animator.override('hum', 6000);
+      for (let i = 0; i < 5; i++) assert.equal(step(1).poseName, 'hum', outfit);
+    }
+    assert.deepEqual([...seen].sort(), ['idle', 'idle-2', 'idle-3'], outfit);
+
+    // A reaction mid-pose comes back to the same pose, with the time already spent on it kept.
+    animator.setState('thinking');
+    step(1);
+    animator.setState('idle');
+    for (let i = 0; i < swap - 4; i++) assert.equal(step(1).poseName, 'idle', outfit);
+    animator.override('happy', 3000);
+    for (let i = 0; i < 2; i++) assert.equal(step(1).poseName, 'happy', outfit);
+    for (let i = 0; i < 3; i++) assert.equal(step(1).poseName, 'idle', outfit);
+    assert.equal(step(1).poseName, 'idle-2', outfit);
+
+    // A real change of state still starts the rotation over.
+    animator.setState('thinking');
+    step(1);
+    animator.setState('idle');
+    assert.equal(step(1).poseName, 'idle', outfit);
+  }
+});
+
 test('the renderer source is one valid script', () => {
   const { source, version } = rendererSource();
   assert.doesNotThrow(() => new Function(source));
