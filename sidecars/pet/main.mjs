@@ -678,7 +678,7 @@ function changeSettings(change) {
   if (providerChanged || modelsChanged || customChanged || before.ai.enabled !== after.ai.enabled) brain.resetBackoff();
   const chatModelChanged = modelsChanged || customChanged;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
-  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || balanceChanged) {
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();

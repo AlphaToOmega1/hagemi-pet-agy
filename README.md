@@ -214,6 +214,8 @@ Excerpts go to the model you selected, which may not be the one the conversation
 
 Right-click her for quick options, or choose **Settings…** for everything: language, size, animation quality, how chatty she is, whether she follows your cursor, the AI limits, and extra notes for her personality. Double-click her to make her say something.
 
+**Theme** (under Pet) makes her speech bubbles, menus, settings and chat light or dark. **Auto** follows Antigravity's theme in the side pane and your system's dark mode on the desktop.
+
 **Quota hover delay** controls how long you hover before the quota overlay opens: 0–10,000 ms, with a default of 650 ms. Set it to **0** to open instantly.
 
 **She keeps herself up to date.** She looks for a new GitHub release on startup and every 6 hours, installs it, and briefly restarts, keeping your settings and AI tally. Then she tells you which version she is now. To choose the moment yourself, turn off **Install new releases by myself**: **🐾 Check for updates…** in her right-click menu opens the update card, and **✨ Update me!** installs. Turn off **Check for updates every 6 hours** to check only by hand.

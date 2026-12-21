@@ -70,7 +70,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const fx = HAGEMI.createFx(backCanvas, frontCanvas);
   const animator = HAGEMI.createAnimator(fx);
 
-  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, outfit: 'auto', quotaHoverDelayMs: 650, position: null };
+  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, outfit: 'auto', theme: 'auto', quotaHoverDelayMs: 650, position: null };
   let ui = {};
   let updateState = { phase: 'idle' }, updateCard = null;
   let desktopState = { supported: false }, deskCard = null;
@@ -89,6 +89,44 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   animator.setReducedMotion(reducedMotion.matches);
   listen(reducedMotion, 'change', () => animator.setReducedMotion(reducedMotion.matches));
+
+  // ---- Theme: her bubble, menus, settings and chat go dark with the app, or as chosen ------
+  // The side pane has the host's colours as --background. Over the app window or on the stage,
+  // the page behind her says it. Her desktop window is transparent, so it follows the system.
+  const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+  const swatch = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  // How light a CSS colour is, 0 to 1, or null when it is not a colour or is mostly see-through.
+  function lightness(color) {
+    if (!swatch || !color) return null;
+    swatch.fillStyle = '#010203';
+    swatch.fillStyle = color;
+    if (swatch.fillStyle === '#010203') return null;
+    swatch.clearRect(0, 0, 1, 1);
+    swatch.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = swatch.getImageData(0, 0, 1, 1).data;
+    return a < 128 ? null : (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+  function pageIsDark() {
+    const page = getComputedStyle(document.documentElement);
+    for (const color of [page.getPropertyValue('--background').trim(), document.body && getComputedStyle(document.body).backgroundColor, page.backgroundColor]) {
+      const level = lightness(color);
+      if (level != null) return level < 0.5;
+    }
+    return darkScheme.matches;
+  }
+  function applyTheme() {
+    const dark = settings.theme === 'dark' || (settings.theme !== 'light' && pageIsDark());
+    const next = dark ? 'dark' : 'light';
+    if (host.dataset.theme !== next) host.dataset.theme = next;
+  }
+  // The host and the app change theme by restyling the page root, the stage by an attribute on it.
+  let themeTimer = 0;
+  const queueTheme = () => { if (!themeTimer) themeTimer = setTimeout(() => { themeTimer = 0; applyTheme(); }, 150); };
+  const themeWatch = new MutationObserver(queueTheme);
+  for (const element of [document.documentElement, document.body]) if (element) themeWatch.observe(element, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
+  listen(darkScheme, 'change', queueTheme);
+  listen(document, 'visibilitychange', queueTheme);
+  applyTheme();
 
   // ---- Art: requested over the sidecar bridge, one pose at a time --------------------------
   const blobs = new Map(), pendingArt = new Map(), poses = new Map(), building = new Map();
@@ -846,6 +884,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.chattiness || 'Chattiness', select(s.chattiness, [['quiet', ui.chattiness_quiet], ['normal', ui.chattiness_normal], ['chatty', ui.chattiness_chatty]], value => patch({ chattiness: value })));
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
     field(ui.outfit || 'Outfit', select(s.outfit || 'auto', [['auto', ui.outfit_auto], ['default', ui.outfit_default], ['winter', ui.outfit_winter]], value => patch({ outfit: value })));
+    field(ui.theme || 'Theme', select(s.theme || 'auto', [['auto', ui.theme_auto || 'Auto'], ['light', ui.theme_light || 'Light'], ['dark', ui.theme_dark || 'Dark']], value => patch({ theme: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
 
@@ -1476,6 +1515,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     applyVisibility();
     applySize();
     applyBubbleScale();
+    applyTheme();
     send({ type: 'settings', patch: change });
   }
   // Her own hide ends on time, not at the next message: those can be far apart while agents work.
@@ -1818,6 +1858,8 @@ HAGEMI.boot = async function boot(send, options = {}) {
     clearTimeout(sizeWheelTimer);
     clearTimeout(captureTimer);
     clearTimeout(unhideTimer);
+    clearTimeout(themeTimer);
+    themeWatch.disconnect();
     abort.abort();
     rig.destroy();
     fx.clear();
@@ -1833,6 +1875,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         ui = message.ui || ui;
         applySize();
         applyBubbleScale();
+        applyTheme();
         wear(message.outfit);
         placeInitial();
         applyVisibility();
@@ -1848,6 +1891,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
         if (chatOpen()) renderChat();
         applySize();
         applyBubbleScale();
+        applyTheme();
         applyVisibility();
         trayLabels();
         break;

@@ -11,6 +11,8 @@ export const DEFAULTS = Object.freeze({
   animation: 'balanced',
   followCursor: true,
   outfit: 'auto',
+  // Her bubble, menus, settings and chat: 'auto' follows the app's theme, or the system's.
+  theme: 'auto',
   autoCheckUpdates: true,
   autoInstallUpdates: true,
   quotaHoverDelayMs: 650,
@@ -159,6 +161,7 @@ export function sanitize(input = {}, base = DEFAULTS) {
     animation: oneOf(input.animation, ['smooth', 'balanced', 'saver'], base.animation),
     followCursor: bool(input.followCursor, base.followCursor),
     outfit: oneOf(input.outfit, ['auto', 'default', 'winter'], base.outfit),
+    theme: oneOf(input.theme, ['auto', 'light', 'dark'], base.theme),
     autoCheckUpdates: bool(input.autoCheckUpdates, base.autoCheckUpdates),
     autoInstallUpdates: bool(input.autoInstallUpdates, base.autoInstallUpdates),
     quotaHoverDelayMs: Math.round(number(input.quotaHoverDelayMs, 0, 10000, base.quotaHoverDelayMs)),

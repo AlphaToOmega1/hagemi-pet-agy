@@ -245,3 +245,12 @@ test('the outfit defaults to automatic and only takes known choices', () => {
   for (const outfit of ['auto', 'default', 'winter']) assert.equal(sanitize({ outfit }).outfit, outfit);
   for (const outfit of ['summer', true, 1, null]) assert.equal(sanitize({ outfit }).outfit, 'auto');
 });
+
+test('the theme follows the app unless light or dark is chosen, and the choice lasts', () => {
+  assert.equal(DEFAULTS.theme, 'auto');
+  for (const theme of ['auto', 'light', 'dark']) assert.equal(sanitize({ theme }).theme, theme);
+  for (const theme of ['black', true, 1, null]) assert.equal(sanitize({ theme }).theme, 'auto');
+  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  new SettingsStore(file).patch({ theme: 'dark' });
+  assert.equal(new SettingsStore(file).value.theme, 'dark');
+});
