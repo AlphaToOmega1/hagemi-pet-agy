@@ -51,6 +51,7 @@ export const REACTIONS = {
   quota_refilled: { salience: 0.72, cooldownMin: 30, urgent: true, ai: true, react: { state: 'gift', ms: 4200, gesture: 'bounce', burst: ['fish', 'confetti'] } },
   late_night: { salience: 0.5, cooldownMin: 240, ai: true, react: { state: 'yawn', ms: 2600 } },
   long_session: { salience: 0.46, cooldownMin: 120, ai: true, react: { state: 'stretch', ms: 2800 } },
+  eye_care: { salience: 0.72, cooldownMin: 1, urgent: true, ai: true, react: { state: 'stretch', ms: 3200, gesture: 'lookAround', burst: 'sparkles' } },
   friday: { salience: 0.46, cooldownMin: 1440, ai: true, react: { state: 'happy', ms: 3200, gesture: 'hop', burst: 'sparkles' } },
   wake: { salience: 0.2, cooldownMin: 20, react: { state: 'yawn', ms: 2400 } },
   idle_ponder: { salience: 0.36, cooldownMin: 16, ai: true, react: { state: 'hum', ms: 5600, gesture: 'lookAround' } },

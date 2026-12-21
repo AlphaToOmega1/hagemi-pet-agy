@@ -397,7 +397,20 @@ function greet() {
   justUpdated = null;
 }
 
+let lastEyeCareAt = Date.now();
+function checkEyeCare() {
+  const mins = Number(settings.value.eyeCareMin) || 0;
+  if (mins <= 0) { lastEyeCareAt = Date.now(); return; }
+  if (lastState === 'sleeping') { lastEyeCareAt = Date.now(); return; }
+  const now = Date.now();
+  if (now - lastEyeCareAt >= mins * MINUTE) {
+    lastEyeCareAt = now;
+    moment('eye_care', { durationMin: mins, vars: { count: mins } });
+  }
+}
+
 function ambient() {
+  checkEyeCare();
   for (const trigger of ambientTriggers({
     now: Date.now(), active: facts.running > 0, activeSinceMs: activeSince ? Date.now() - activeSince : 0,
     lastRemarkAgoMs: Date.now() - brain.lastBubbleAt, idleMs: Math.min(facts.idleMs || 0, presence.idleMs ?? Infinity),
@@ -678,7 +691,8 @@ function changeSettings(change) {
   if (providerChanged || modelsChanged || customChanged || before.ai.enabled !== after.ai.enabled) brain.resetBackoff();
   const chatModelChanged = modelsChanged || customChanged;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
-  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || balanceChanged) {
+  if (after.eyeCareMin !== before.eyeCareMin) lastEyeCareAt = Date.now();
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || after.eyeCareMin !== before.eyeCareMin || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();

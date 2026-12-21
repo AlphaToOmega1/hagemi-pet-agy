@@ -216,6 +216,7 @@ export class Brain {
       quota_refilled: zh ? '额度刚重置补满了，小鱼干回来了' : 'Quota just refilled; the dried fish are back',
       late_night: zh ? '深夜了，用户还在工作' : 'It is very late and the user is still working',
       long_session: zh ? '用户已经连续工作很久了' : 'The user has been working for a long stretch',
+      eye_care: zh ? '护眼提醒时间到了，提醒用户眨眨眼、看看远方放松眼睛' : 'Time for an eye break; gently remind the user to blink and look into the distance',
       friday: zh ? '周五傍晚了，用户还在干活' : 'It is Friday evening and the user is still working',
       idle_ponder: zh ? '现在没什么事，随口说点什么' : 'Nothing much is happening; muse about something',
       talk: zh ? '用户双击了你，想听你说话' : 'The user double-clicked you and wants to hear from you',

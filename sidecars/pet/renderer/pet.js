@@ -886,6 +886,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.outfit || 'Outfit', select(s.outfit || 'auto', [['auto', ui.outfit_auto], ['default', ui.outfit_default], ['winter', ui.outfit_winter]], value => patch({ outfit: value })));
     field(ui.theme || 'Theme', select(s.theme || 'auto', [['auto', ui.theme_auto || 'Auto'], ['light', ui.theme_light || 'Light'], ['dark', ui.theme_dark || 'Dark']], value => patch({ theme: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
+    field(ui.eyeCareMin || 'Eye-care reminder', select(String(s.eyeCareMin ?? 0), [['0', ui.eyeCare_0 || 'Off'], ['15', ui.eyeCare_15 || 'Every 15 min'], ['30', ui.eyeCare_30 || 'Every 30 min']], value => patch({ eyeCareMin: Number(value) })));
     field(ui.mute || 'Mute comments', check(s.muted, value => patch({ muted: value })));
 
     // AI
