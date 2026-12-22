@@ -133,6 +133,16 @@ HAGEMI.boot = async function boot(send, options = {}) {
   let current = null, previous = null, fade = 1, fadeStart = 0, wantedPose = null, outfit = 'default';
 
   function resolvePose(name) {
+    if (outfit && (outfit.startsWith('fest_') || outfit.startsWith('custom_')) && HAGEMI.rigData[outfit]) {
+      const wearFull = outfit.startsWith('custom_');
+      const wearCustom = wearFull
+        ? !String(name).startsWith('edge_')
+        : [
+            'idle', 'idle-2', 'idle-3', 'float', 'hum', 'forgiven', 'happy', 'proud',
+            'pat', 'coaxed', 'stretch', 'yawn', 'listening', 'thinking',
+          ].includes(name) || String(name).startsWith('greet_');
+      if (wearCustom) return { cacheKey: `outfit:${outfit}`, artPrefix: '', artName: outfit, info: HAGEMI.rigData[outfit] };
+    }
     const winter = outfit === 'winter' && HAGEMI.outfits?.winter;
     // A festival with no winter art of its own keeps its costume rather than a stand-in pose.
     if (winter && winter[name] && !(winter[name].alias && name.startsWith('fest_'))) {
@@ -481,6 +491,64 @@ HAGEMI.boot = async function boot(send, options = {}) {
     item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat('chat'), { lead: true });
     item('🗨️', t('talk', 'Say something'), () => send({ type: 'talk' }));
     item('🤚', t('pat', 'Pat her head'), () => petted());
+    item('🪐', t('roam_mode', '反重力漂浮 / 爬墙玩'), () => {
+      roamOn = !roamOn;
+      roamTarget = null;
+      roamState = 'wait';
+      roamTimer = roamOn ? 0.3 : 0;
+      try { localStorage.setItem('hagemi_roam_on', roamOn ? '1' : '0'); } catch {}
+      if (roamOn) {
+        docked = null;
+        animator.play('hop');
+        fx.burst('sparkles', STAGE.cx, 260, 8);
+      }
+    }, { checked: roamOn });
+    item('💕', t('pep_talk', '夸夸我 / 撒娇'), () => {
+      const sweet = [
+        '主人今天也超级棒喵！辛苦啦，摸摸头～',
+        '不管代码多难，有哈基米一直陪着你呢 ✨',
+        '歇一小会儿吧主人，你已经做得比昨天更好了！',
+        '偷偷告诉你：你认真专注的样子超帅的喵 💕',
+        '别焦虑啦，一步一步来，我一直在旁边给你加油！',
+      ];
+      const msg = sweet[(Math.random() * sweet.length) | 0];
+      animator.override('pat', 3200);
+      fx.burst('hearts', STAGE.cx, 260, 10);
+      showBubble(msg, { ms: 5200 });
+    });
+    item('👗', t('random_outfit', '随机换装'), () => {
+      const pool = [
+        ['default', '日常装'],
+        ['winter', '贺岁冬装'],
+        ['custom_spring', '🌸 春季装（御姐）'],
+        ['custom_summer', '🌊 夏季装（御姐）'],
+        ['custom_autumn', '🍁 秋季装（御姐）'],
+        ['custom_winter', '❄️ 星夜冬装（御姐）'],
+        ['custom_tech', '💻 极客卫衣（御姐）'],
+        ['custom_gown', '✨ 银河晚礼服（御姐）'],
+        ['custom_hanfu', '🏮 星河汉服（御姐）'],
+        ['custom_chibi_spring', '🌸 春季装（Q版）'],
+        ['custom_chibi_summer', '🌊 夏季装（Q版）'],
+        ['custom_chibi_autumn', '🍁 秋季装（Q版）'],
+        ['custom_chibi_winter', '❄️ 星夜冬装（Q版）'],
+        ['custom_chibi_astro', '🚀 反重力宇航员（Q版）'],
+        ['custom_chibi_pajama', '🌙 星空睡衣（Q版）'],
+        ['custom_chibi_maid', '☕ 咖啡女仆（Q版）'],
+        ['fest_christmas', '圣诞装'],
+        ['fest_newyear', '元旦装'],
+        ['fest_spring', '春节装'],
+        ['fest_lantern', '元宵装'],
+        ['fest_dragonboat', '端午装'],
+        ['fest_midautumn', '中秋装'],
+        ['fest_national', '国庆装'],
+        ['fest_halloween', '万圣节装'],
+      ].filter(([id]) => id !== (settings.outfit || outfit));
+      const [nextId, nextLabel] = pool[(Math.random() * pool.length) | 0];
+      patch({ outfit: nextId });
+      animator.play('hop');
+      fx.burst('sparkles', STAGE.cx, 260, 12);
+      showBubble(`锵锵～换上「${nextLabel}」啦！好看吗喵 ✨`, { ms: 4200 });
+    });
     item('💰', t('check_balance', 'Check quota & balance…'), () => openBalancePanel(true));
     divider();
     const menuSliders = make('div', 'menu-sliders', menu);
@@ -883,7 +951,33 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.animation || 'Animation', select(s.animation, [['smooth', ui.animation_smooth], ['balanced', ui.animation_balanced], ['saver', ui.animation_saver]], value => patch({ animation: value })));
     field(ui.chattiness || 'Chattiness', select(s.chattiness, [['quiet', ui.chattiness_quiet], ['normal', ui.chattiness_normal], ['chatty', ui.chattiness_chatty]], value => patch({ chattiness: value })));
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
-    field(ui.outfit || 'Outfit', select(s.outfit || 'auto', [['auto', ui.outfit_auto], ['default', ui.outfit_default], ['winter', ui.outfit_winter]], value => patch({ outfit: value })));
+    field(ui.outfit || 'Outfit', select(s.outfit || 'auto', [
+      ['auto', ui.outfit_auto],
+      ['default', ui.outfit_default],
+      ['winter', ui.outfit_winter],
+      ['custom_spring', ui.outfit_custom_spring || '🌸 春季装（御姐）'],
+      ['custom_summer', ui.outfit_custom_summer || '🌊 夏季装（御姐）'],
+      ['custom_autumn', ui.outfit_custom_autumn || '🍁 秋季装（御姐）'],
+      ['custom_winter', ui.outfit_custom_winter || '❄️ 星夜冬装（御姐）'],
+      ['custom_tech', ui.outfit_custom_tech || '💻 极客卫衣（御姐）'],
+      ['custom_gown', ui.outfit_custom_gown || '✨ 银河晚礼服（御姐）'],
+      ['custom_hanfu', ui.outfit_custom_hanfu || '🏮 星河汉服（御姐）'],
+      ['custom_chibi_spring', ui.outfit_custom_chibi_spring || '🌸 春季装（Q版）'],
+      ['custom_chibi_summer', ui.outfit_custom_chibi_summer || '🌊 夏季装（Q版）'],
+      ['custom_chibi_autumn', ui.outfit_custom_chibi_autumn || '🍁 秋季装（Q版）'],
+      ['custom_chibi_winter', ui.outfit_custom_chibi_winter || '❄️ 星夜冬装（Q版）'],
+      ['custom_chibi_astro', ui.outfit_custom_chibi_astro || '🚀 反重力宇航员（Q版）'],
+      ['custom_chibi_pajama', ui.outfit_custom_chibi_pajama || '🌙 星空睡衣（Q版）'],
+      ['custom_chibi_maid', ui.outfit_custom_chibi_maid || '☕ 咖啡女仆（Q版）'],
+      ['fest_christmas', ui.outfit_fest_christmas || '圣诞装'],
+      ['fest_newyear', ui.outfit_fest_newyear || '元旦装'],
+      ['fest_spring', ui.outfit_fest_spring || '春节装'],
+      ['fest_lantern', ui.outfit_fest_lantern || '元宵装'],
+      ['fest_dragonboat', ui.outfit_fest_dragonboat || '端午装'],
+      ['fest_midautumn', ui.outfit_fest_midautumn || '中秋装'],
+      ['fest_national', ui.outfit_fest_national || '国庆装'],
+      ['fest_halloween', ui.outfit_fest_halloween || '万圣节装'],
+    ], value => patch({ outfit: value })));
     field(ui.theme || 'Theme', select(s.theme || 'auto', [['auto', ui.theme_auto || 'Auto'], ['light', ui.theme_light || 'Light'], ['dark', ui.theme_dark || 'Dark']], value => patch({ theme: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.eyeCareMin || 'Eye-care reminder', select(String(s.eyeCareMin ?? 0), [['0', ui.eyeCare_0 || 'Off'], ['15', ui.eyeCare_15 || 'Every 15 min'], ['30', ui.eyeCare_30 || 'Every 30 min']], value => patch({ eyeCareMin: Number(value) })));
@@ -1734,6 +1828,45 @@ HAGEMI.boot = async function boot(send, options = {}) {
     send({ type: 'settings', patch: { [positionKey]: settings[positionKey] } });
   }
 
+  // ---- Zero-token autonomous roam & wall-peek (keeps you company while waiting) ------------
+  let roamOn = (() => {
+    try { return localStorage.getItem('hagemi_roam_on') !== '0'; } catch { return true; }
+  })();
+  let roamState = 'wait'; // 'wait' | 'move' | 'peek'
+  let roamTimer = 2.6;
+  let roamTarget = null;
+  let roamSpeed = 58;
+  let roamPeekSide = null;
+  let swimFlip = 1, swimAngle = 0;
+  const BUSY_STATES = new Set(['thinking', 'deepthink', 'reading', 'writing', 'running', 'searching', 'delegating', 'busy', 'swamped']);
+
+  function pickRoamAction() {
+    const vw = viewW(), vh = viewH();
+    const minX = spriteW * 0.28, maxX = Math.max(minX + 40, vw - spriteW * 0.28);
+    const minY = spriteH * 0.26, maxY = Math.max(minY + 40, vh - spriteH * 0.26);
+    // ~20% chance to glide over to the left or right wall and peek out at you!
+    if (home === 'window' && Math.random() < 0.2) {
+      roamPeekSide = Math.random() < 0.5 ? 'right' : 'left';
+      roamTarget = { x: roamPeekSide === 'left' ? 8 : vw - 8, y: clamp(rand(minY, maxY), minY, maxY), isPeek: true };
+      roamSpeed = 140;
+      roamState = 'move';
+      return;
+    }
+    roamPeekSide = null;
+    // Always pick a point at least 38% of the window diagonal away so you see full sweeping arcs
+    // (top-left -> bottom-right, bottom -> top, left -> right, etc.)
+    let tx = rand(minX, maxX), ty = rand(minY, maxY);
+    const minDist = Math.hypot(vw, vh) * 0.36;
+    for (let i = 0; i < 12; i++) {
+      const cx = rand(minX, maxX), cy = rand(minY, maxY);
+      if (Math.hypot(cx - x, cy - y) >= minDist) { tx = cx; ty = cy; break; }
+    }
+    roamTarget = { x: tx, y: ty, isPeek: false };
+    const busy = BUSY_STATES.has(animator.state);
+    roamSpeed = busy ? rand(145, 205) : rand(115, 170);
+    roamState = 'move';
+  }
+
   function frame(now) {
     raf = requestAnimationFrame(frame);
     if (!host.isConnected) { dispose(); return; }
@@ -1757,6 +1890,60 @@ HAGEMI.boot = async function boot(send, options = {}) {
       const sign = Math.sign(vx);
       if (Math.abs(vx) > 700 && sign && sign !== shakeSign) { shakeSign = sign; shakeFlips++; shakeClock = 0; }
       if (shakeClock > 0.6) shakeFlips = 0;
+    } else if (!dragging && !docked && roamOn && !sulking && !speech && Math.hypot(vx, vy) < 130) {
+      const busy = BUSY_STATES.has(animator.state);
+      if (roamState === 'peek' && roamPeekSide) {
+        roamTimer -= dt;
+        vx = lerp(vx, 0, 1 - Math.exp(-dt * 12));
+        vy = 0;
+        animator.override(`dock${roamPeekSide === 'left' ? 'Left' : 'Right'}Peek`, 900);
+        if (roamTimer <= 0) {
+          roamState = 'wait';
+          roamTimer = busy ? 0.6 : 1.5;
+          roamPeekSide = null;
+          roamTarget = null;
+        }
+      } else if (roamState === 'move' && roamTarget) {
+        const dx = roamTarget.x - x, dy = roamTarget.y - y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 14) {
+          vx = 0;
+          vy = 0;
+          if (roamTarget.isPeek) {
+            roamState = 'peek';
+            roamTimer = rand(3.5, 6.5);
+            fx.burst('sparkles', STAGE.cx, 250, 5);
+          } else {
+            roamState = 'wait';
+            roamTimer = busy ? rand(1.4, 2.8) : rand(2.2, 4.0);
+            const r = Math.random();
+            if (r < 0.28) { animator.play('hop'); fx.burst('sparkles', STAGE.cx, 260, 6); }
+            else if (r < 0.5 && !busy) { animator.override('hum', 3200); fx.burst('notes', STAGE.cx, 250, 4); }
+          }
+          roamTarget = null;
+        } else {
+          // Curved swimming velocity: base vector + gentle perpendicular sine arc
+          const nx = dx / dist, ny = dy / dist;
+          const wave = Math.sin(clock * 2.4) * Math.min(48, dist * 0.25);
+          const wantVx = nx * roamSpeed - ny * wave;
+          const wantVy = ny * roamSpeed + nx * wave;
+          vx = lerp(vx, wantVx, 1 - Math.exp(-dt * 6.5));
+          vy = lerp(vy, wantVy, 1 - Math.exp(-dt * 6.5));
+          x += vx * dt;
+          y += vy * dt;
+          // Rich zero-gravity starlight trail sparkles while swimming
+          if (Math.random() < dt * 7.5) fx.burst('sparkles', STAGE.cx, 280, 1);
+          // Keep winter chair/idle poses intact so she can swim around on her cozy chair!
+          if (!HAGEMI.STATES[animator.state]?.keepPose && !busy && outfit !== 'winter' && animator.state !== 'float') {
+            animator.override('float', 1400);
+          }
+        }
+      } else {
+        roamTimer -= dt;
+        vx = lerp(vx, 0, 1 - Math.exp(-dt * 10));
+        vy = lerp(vy, 0, 1 - Math.exp(-dt * 10));
+        if (roamTimer <= 0) pickRoamAction();
+      }
     } else if (!dragging && !docked) {
       // Thrown: no gravity here, just drag and soft walls.
       x += vx * dt;
@@ -1781,8 +1968,37 @@ HAGEMI.boot = async function boot(send, options = {}) {
     // A window dragged to a screen with another scale need not resize, so the scale is checked here.
     const ratio = window.devicePixelRatio || 1, snap = value => Math.round(value * ratio) / ratio;
     if (ratio !== screenRatio) applySize();
-    // Placed on whole screen pixels for the same reason as the canvas size; the steps are too small to see.
-    stage.style.transform = `translate3d(${snap(x - (STAGE.w / 2 + MARGIN) * scale)}px, ${snap(y - (STAGE.h / 2 + MARGIN) * scale)}px, 0)`;
+    // Full shortest-arc clockwise / counter-clockwise 360° orientation toward travel vector (no scaleX squish).
+    const speed = Math.hypot(vx, vy);
+    const isDrifting = !dragging && !docked && roamOn && roamState === 'move' && speed > 12;
+    const isIdleFloat = !dragging && !docked && roamOn && roamState === 'wait';
+    const onChair = outfit === 'winter' && !BUSY_STATES.has(animator.state);
+    const floatY = isDrifting
+      ? Math.sin(clock * 2.2) * 8
+      : isIdleFloat
+        ? Math.sin(clock * 1.4) * 6
+        : 0;
+    let targetAngle = 0;
+    if (isDrifting) {
+      // Head (top of sprite) points along the velocity vector: 0°=up, +90°=right, ±180°=down, -90°=left.
+      const headingDeg = (Math.atan2(vy, vx) * 180) / Math.PI + 90;
+      const swimWiggle = Math.sin(clock * 3.2) * 5;
+      if (onChair) {
+        // Chair tilts dramatically along the glide without flipping fully upside down
+        targetAngle = clamp(((headingDeg + 180) % 360 + 360) % 360 - 180, -60, 60) + swimWiggle * 0.5;
+      } else {
+        targetAngle = headingDeg + swimWiggle;
+      }
+    } else if (isIdleFloat) {
+      targetAngle = Math.sin(clock * 1.0) * 3.5;
+    } else {
+      targetAngle = 0;
+    }
+    // Shortest-arc delta interpolation so she rotates smoothly clockwise or counter-clockwise
+    let delta = ((targetAngle - swimAngle + 180) % 360 + 360) % 360 - 180;
+    swimAngle += delta * (1 - Math.exp(-dt * (isDrifting ? 6.5 : 4.5)));
+    stage.style.transformOrigin = '50% 50%';
+    stage.style.transform = `translate3d(${snap(x - (STAGE.w / 2 + MARGIN) * scale)}px, ${snap(y + floatY - (STAGE.h / 2 + MARGIN) * scale)}px, 0) rotate(${swimAngle.toFixed(2)}deg)`;
 
     // Persist where she was left, once she has settled.
     if (!dragging && !vx && !vy && (Math.abs(x - savedAt.x) > 1 || Math.abs(y - savedAt.y) > 1)) {

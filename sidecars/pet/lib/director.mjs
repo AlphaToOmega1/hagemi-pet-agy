@@ -105,7 +105,7 @@ const LUNAR = {
 // Christmas, New Year and usually Spring Festival. A choice made in settings always wins, so
 // changing her back during that time lasts.
 export function outfitFor(choice, date) {
-  if (choice === 'winter' || choice === 'default') return choice;
+  if (choice && choice !== 'auto') return choice;
   const month = date.getMonth() + 1, day = date.getDate();
   return (month === 12 && day >= 20) || month === 1 || (month === 2 && day <= 20) ? 'winter' : 'default';
 }
