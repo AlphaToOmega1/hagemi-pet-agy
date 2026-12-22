@@ -11,7 +11,7 @@ import { Chat } from './lib/chat.mjs';
 import { callCustomApi, redactSecrets, validateCustomApiConfig } from './lib/custom-api.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
-import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
+import { ambientTriggers, chooseState, classifyTurnEnd, eyeCare, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
 import { fill, resolveLanguage, UI } from './lib/lines.mjs';
 import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
@@ -397,7 +397,18 @@ function greet() {
   justUpdated = null;
 }
 
+let lastEyeCareAt = Date.now();
+function checkEyeCare() {
+  const mins = settings.value.eyeCareMin;
+  // Only her desktop window knows how long the whole computer has been left alone.
+  const idleMs = floatingWhere() === 'desktop' ? presence.idleMs ?? 0 : 0;
+  const { due, since } = eyeCare({ now: Date.now(), since: lastEyeCareAt, everyMin: mins, idleMs, asleep: lastState === 'sleeping' });
+  lastEyeCareAt = since;
+  if (due) moment('eye_care', { durationMin: mins, vars: { count: mins } });
+}
+
 function ambient() {
+  checkEyeCare();
   for (const trigger of ambientTriggers({
     now: Date.now(), active: facts.running > 0, activeSinceMs: activeSince ? Date.now() - activeSince : 0,
     lastRemarkAgoMs: Date.now() - brain.lastBubbleAt, idleMs: Math.min(facts.idleMs || 0, presence.idleMs ?? Infinity),
@@ -678,7 +689,8 @@ function changeSettings(change) {
   if (providerChanged || modelsChanged || customChanged || before.ai.enabled !== after.ai.enabled) brain.resetBackoff();
   const chatModelChanged = modelsChanged || customChanged;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
-  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || balanceChanged) {
+  if (after.eyeCareMin !== before.eyeCareMin) lastEyeCareAt = Date.now();
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || after.eyeCareMin !== before.eyeCareMin || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();

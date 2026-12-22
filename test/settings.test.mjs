@@ -254,3 +254,12 @@ test('the theme follows the app unless light or dark is chosen, and the choice l
   new SettingsStore(file).patch({ theme: 'dark' });
   assert.equal(new SettingsStore(file).value.theme, 'dark');
 });
+
+test('eye-care reminder defaults to off and only accepts 0, 15, or 30 minutes', () => {
+  assert.equal(DEFAULTS.eyeCareMin, 0);
+  for (const eyeCareMin of [0, 15, 30]) assert.equal(sanitize({ eyeCareMin }).eyeCareMin, eyeCareMin);
+  for (const eyeCareMin of [5, 60, -1, 'bad', null]) assert.equal(sanitize({ eyeCareMin }).eyeCareMin, 0);
+  const file = join(mkdtempSync(join(tmpdir(), 'hagemi-')), 'settings.json');
+  new SettingsStore(file).patch({ eyeCareMin: 15 });
+  assert.equal(new SettingsStore(file).value.eyeCareMin, 15);
+});
