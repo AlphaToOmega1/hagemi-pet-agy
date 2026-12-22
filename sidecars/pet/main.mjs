@@ -11,7 +11,7 @@ import { Chat } from './lib/chat.mjs';
 import { callCustomApi, redactSecrets, validateCustomApiConfig } from './lib/custom-api.mjs';
 import { promote } from './lib/fallback.mjs';
 import { DESKTOP_SCRIPT, DesktopPet } from './lib/desktop-pet.mjs';
-import { ambientTriggers, chooseState, classifyTurnEnd, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
+import { ambientTriggers, chooseState, classifyTurnEnd, eyeCare, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from './lib/director.mjs';
 import { fill, resolveLanguage, UI } from './lib/lines.mjs';
 import { LanguageServer } from './lib/ls-client.mjs';
 import { Monitor } from './lib/monitor.mjs';
@@ -399,14 +399,12 @@ function greet() {
 
 let lastEyeCareAt = Date.now();
 function checkEyeCare() {
-  const mins = Number(settings.value.eyeCareMin) || 0;
-  if (mins <= 0) { lastEyeCareAt = Date.now(); return; }
-  if (lastState === 'sleeping') { lastEyeCareAt = Date.now(); return; }
-  const now = Date.now();
-  if (now - lastEyeCareAt >= mins * MINUTE) {
-    lastEyeCareAt = now;
-    moment('eye_care', { durationMin: mins, vars: { count: mins } });
-  }
+  const mins = settings.value.eyeCareMin;
+  // Only her desktop window knows how long the whole computer has been left alone.
+  const idleMs = floatingWhere() === 'desktop' ? presence.idleMs ?? 0 : 0;
+  const { due, since } = eyeCare({ now: Date.now(), since: lastEyeCareAt, everyMin: mins, idleMs, asleep: lastState === 'sleeping' });
+  lastEyeCareAt = since;
+  if (due) moment('eye_care', { durationMin: mins, vars: { count: mins } });
 }
 
 function ambient() {

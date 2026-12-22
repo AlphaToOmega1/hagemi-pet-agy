@@ -143,6 +143,14 @@ export function progressCadence(chattiness = 'normal', ai = {}) {
   return { sec, minGapSec, tools };
 }
 
+// Whether an eye-care reminder is due, and when the current stretch of screen time began. Time away
+// rests your eyes too, so the count starts over when you come back instead of nagging an empty room.
+const EYE_BREAK_MS = 5 * MINUTE;
+export function eyeCare({ now, since, everyMin, idleMs = 0, asleep = false }) {
+  if (!everyMin || asleep || idleMs >= EYE_BREAK_MS) return { due: false, since: now };
+  return now - since >= everyMin * MINUTE ? { due: true, since: now } : { due: false, since };
+}
+
 // Time-based nudges: returns triggers that have newly become true.
 export function ambientTriggers({ now, activeSinceMs, active, lastRemarkAgoMs, idleMs, chattiness = 'normal' }) {
   const date = new Date(now), triggers = [];

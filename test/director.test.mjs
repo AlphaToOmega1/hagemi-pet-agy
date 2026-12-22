@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ambientTriggers, CHATTINESS, chooseState, classifyTurnEnd, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
+import { ambientTriggers, CHATTINESS, chooseState, classifyTurnEnd, eyeCare, festival, isLate, modelFamily, outfitFor, progressCadence, REACTIONS, timeOfDay } from '../sidecars/pet/lib/director.mjs';
 
 const facts = extra => ({ running: 0, subagents: 0, category: null, idleMs: 0, quietMs: 0, ...extra });
 const ok = { mood: 'ok' };
@@ -81,6 +81,28 @@ test('ambient nudges', () => {
   assert.deepEqual(ambientTriggers({ now: noon, active: false, activeSinceMs: 0, lastRemarkAgoMs: 40 * 60000, idleMs: 20 * 60000 }), [], 'nobody home, nothing to say');
   assert.ok(ambientTriggers({ now: noon, active: false, activeSinceMs: 0, lastRemarkAgoMs: 5 * 60000, idleMs: 0, chattiness: 'chatty' }).includes('idle_ponder'));
   assert.deepEqual(ambientTriggers({ now: noon, active: false, activeSinceMs: 0, lastRemarkAgoMs: 5 * 60000, idleMs: 0, chattiness: 'normal' }), []);
+});
+
+test('eye-care reminders count screen time, and time away starts the count over', () => {
+  const minute = 60000;
+  // Checks once a minute, as the sidecar does, and returns the minutes she spoke up.
+  const reminders = (total, options) => {
+    const spoke = [];
+    let since = 0;
+    for (let m = 1; m <= total; m++) {
+      const result = eyeCare({ now: m * minute, since, everyMin: 15, ...options(m) });
+      since = result.since;
+      if (result.due) spoke.push(m);
+    }
+    return spoke;
+  };
+  assert.deepEqual(reminders(50, () => ({})), [15, 30, 45]);
+  assert.deepEqual(reminders(70, () => ({ everyMin: 30 })), [30, 60]);
+  assert.deepEqual(reminders(60, () => ({ everyMin: 0 })), [], 'off');
+  assert.deepEqual(reminders(60, () => ({ asleep: true })), [], 'she is asleep');
+  assert.deepEqual(reminders(20, m => ({ idleMs: m > 10 && m <= 14 ? (m - 10) * minute : 0 })), [15], 'a short pause is not a break');
+  // Gone from minute 10 to 60, with an agent still running so she never falls asleep.
+  assert.deepEqual(reminders(80, m => ({ idleMs: m > 10 && m <= 60 ? (m - 10) * minute : 0 })), [75]);
 });
 
 test('mid-turn progress trigger and cadence adapt to chattiness and aggressive AI intervals', () => {
