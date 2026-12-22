@@ -320,3 +320,83 @@ test('the away card updates its language in place when a new elsewhere message a
   pushBatch([{ t: 'reload' }]);
   await pollPromise;
 });
+
+// With Electron 45 on Windows, each reply the page left unread kept 2 MB of shared memory until the
+// page closed, and the presence message alone goes out every 15 seconds.
+test('the page reads every reply, even the ones it has no use for', async () => {
+  const script = panelPage().match(/<script>([\s\S]*)<\/script>/)[1];
+  const { server, base, received } = await serve();
+  // Waits for something to happen, but never forever: the assertion after it says what is missing.
+  const until = async check => {
+    for (const end = Date.now() + 3000; !check() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 5));
+  };
+
+  // Runs the page against the real server, noting each request as it is made and once its reply is read to the end.
+  const open = token => {
+    const requests = [], scripts = [], buttons = [];
+    const element = tag => ({
+      tag, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} }, src: '',
+      replaceChildren() {}, appendChild(child) { if (child.tag === 'button') buttons.push(child); },
+      addEventListener(type, fn) { this[`on${type}`] = fn; },
+      querySelector(selector) { return (this[selector] ||= element(selector)); },
+    });
+    const window = { __hagemiPet: { receive() {}, dispose() {} }, addEventListener() {}, parent: {} };
+    vm.runInNewContext(script, {
+      URLSearchParams, window, location: { search: `?token=${token}`, reload() {} }, crypto: { randomUUID: () => CLIENT },
+      document: {
+        hidden: false, documentElement: element('html'), head: { appendChild: node => scripts.push(node) },
+        getElementById: element, createElement: element, addEventListener() {},
+      },
+      sessionStorage: { getItem: () => null, setItem() {} }, innerWidth: 400, innerHeight: 600,
+      // A failed poll waits on this before it tries again, so here it stops at the first failure.
+      setInterval: () => 1, clearInterval() {}, setTimeout: () => 1,
+      fetch: async (path, options) => {
+        const request = { path: path.split('?')[0], status: 'pending', read: false };
+        requests.push(request);
+        const response = await fetch(base + path, options);
+        request.status = response.status;
+        const reader = name => async () => { const data = await response[name](); request.read = true; return data; };
+        return { ok: response.ok, status: response.status, text: reader('text'), json: reader('json') };
+      },
+    });
+    const load = src => scripts.find(node => node.src.startsWith(src)).onload();
+    return { requests, buttons, load, call: message => window.__hagemiCall(JSON.stringify(message)) };
+  };
+  const names = requests => requests.map(({ path, status }) => `${path} ${status}`).sort();
+  const allRead = async page => {
+    await until(() => page.requests.every(request => request.read));
+    assert.deepEqual(names(page.requests.filter(request => !request.read)), []);
+  };
+
+  try {
+    const page = open(TOKEN);
+    page.load('/preload.js');
+    let ended = false;
+    page.load('/pet.js').then(() => { ended = true; });
+    page.call({ type: 'presence', visible: true });
+    page.call({ type: 'art', name: 'idle' });
+    page.call({ type: 'art', name: 'missing' });
+    await until(() => received.length === 2);
+    const { client } = received[0];
+    server.post(client, elsewhereMessage('desktop', UI.en));
+    await until(() => page.buttons.length);
+    assert.ok(page.buttons.length, 'the away card has buttons');
+    page.buttons[0].onclick();
+    await until(() => received.length === 3);
+    assert.deepEqual(received.map(({ message }) => message.type).sort(), ['desktop', 'focus', 'presence']);
+    server.post(client, { t: 'reload' });
+    await until(() => ended);
+    assert.ok(ended, 'the poll ends when the page is told to reload');
+    await allRead(page);
+    const polls = page.requests.filter(({ path }) => path === '/events');
+    assert.ok(polls.length && polls.every(({ status }) => status === 200));
+    assert.deepEqual(names(page.requests.filter(({ path }) => path !== '/events')),
+      ['/art 200', '/art 200', '/art 404', '/send 200', '/send 200', '/send 200']);
+
+    const refused = open('wrong');
+    refused.load('/pet.js');
+    refused.call({ type: 'presence', visible: true });
+    await allRead(refused);
+    assert.deepEqual(names(refused.requests), ['/events 401', '/send 401']);
+  } finally { await server.stop(); }
+});

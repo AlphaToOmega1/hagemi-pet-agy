@@ -244,7 +244,12 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers['X-Sidecar-Token'] = token;
   const client = crypto.randomUUID();
+  // Every reply is read, wanted or not: with Electron 45 on Windows, each one left unread kept 2 MB
+  // of shared memory until the page closed.
   const post = (path, body) => fetch(withToken(path), { method: 'POST', headers, body: JSON.stringify(body) });
+  const send = message => post('/send', { client, message }).then(response => response.text()).catch(() => {});
+  const art = name => fetch(withToken('/art', 'name=' + encodeURIComponent(name)))
+    .then(async response => { const data = await response.text(); return response.ok ? data : ''; }).catch(() => '');
   const note = document.getElementById('note');
   const card = document.getElementById('card');
   const say = text => { note.textContent = text || ''; note.classList.toggle('show', !!text); };
@@ -257,12 +262,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
     let message;
     try { message = JSON.parse(json); } catch { return; }
     if (message.type === 'art') {
-      fetch(withToken('/art', 'name=' + encodeURIComponent(message.name)))
-        .then(response => (response.ok ? response.text() : '')).catch(() => '')
-        .then(data => deliver({ t: 'art', name: message.name, data: data || null }));
+      art(message.name).then(data => deliver({ t: 'art', name: message.name, data: data || null }));
       return;
     }
-    post('/send', { client, message }).catch(() => {});
+    send(message);
   };
 
   // She floats somewhere else: a little card with what she is up to and a few shortcuts.
@@ -277,11 +280,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
       button.type = 'button';
       button.textContent = item.label;
       if (item.quiet) button.className = 'quiet';
-      button.addEventListener('click', () => post('/send', { client, message: { type: 'desktop', action: item.action } }).catch(() => {}));
+      button.addEventListener('click', () => send({ type: 'desktop', action: item.action }));
       actions.appendChild(button);
     }
     const image = card.querySelector('.pet');
-    if (!image.src) fetch(withToken('/art', 'name=' + (message.where === 'desktop' ? 'float' : 'idle'))).then(r => (r.ok ? r.text() : '')).then(data => { if (data) image.src = 'data:image/webp;base64,' + data; }).catch(() => {});
+    if (!image.src) art(message.where === 'desktop' ? 'float' : 'idle').then(data => { if (data) image.src = 'data:image/webp;base64,' + data; });
     card.classList.add('show');
   }
 
@@ -304,7 +307,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
     for (;;) {
       try {
         const response = await post('/events', { client, cursor });
-        if (!response.ok) throw new Error('status ' + response.status);
+        if (!response.ok) { await response.text(); throw new Error('status ' + response.status); }
         const data = await response.json();
         // A new sidecar process: start over with a fresh pet rather than talk past each other.
         if ((instance && data.instance !== instance) || (failures && !away && !window.__hagemiPet)) { location.reload(); return; }
@@ -345,7 +348,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
       const visible = !document.hidden && innerWidth > 0 && innerHeight > 0 && intersecting !== false;
       if (visible === shown && !(force && visible)) return;
       shown = visible;
-      post('/send', { client, message: { type: 'focus', conversationId: chatId(), visible } }).catch(() => {});
+      send({ type: 'focus', conversationId: chatId(), visible });
     };
     if ('IntersectionObserver' in window) {
       new IntersectionObserver(entries => { intersecting = entries[entries.length - 1].isIntersecting; report(); }).observe(document.documentElement);
