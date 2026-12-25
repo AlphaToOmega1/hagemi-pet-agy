@@ -40,6 +40,12 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const stage = make('div', 'stage');
   const backCanvas = make('canvas', 'layer', stage);
   const glCanvas = make('canvas', 'layer', stage);
+  const webmLayer = make('video', 'webm-layer', stage);
+  webmLayer.muted = true;
+  webmLayer.loop = true;
+  webmLayer.playsInline = true;
+  webmLayer.setAttribute('muted', '');
+  webmLayer.setAttribute('playsinline', '');
   const frontCanvas = make('canvas', 'layer', stage);
   const hit = make('div', 'hit', stage);
   // Nothing to catch until her first pose brings its outline.
@@ -70,7 +76,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
   const fx = HAGEMI.createFx(backCanvas, frontCanvas);
   const animator = HAGEMI.createAnimator(fx);
 
-  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, outfit: 'auto', theme: 'auto', quotaHoverDelayMs: 650, position: null };
+  let settings = { language: 'en', size: 'm', customSizePx: 0, bubbleScale: 100, hidden: false, muted: false, animation: 'balanced', followCursor: true, outfit: 'auto', restMode: 'home', theme: 'auto', quotaHoverDelayMs: 650, position: null };
   let ui = {};
   let updateState = { phase: 'idle' }, updateCard = null;
   let desktopState = { supported: false }, deskCard = null;
@@ -206,10 +212,151 @@ HAGEMI.boot = async function boot(send, options = {}) {
     fx.setCloneImage(await createImageBitmap(art, { resizeWidth: 222, resizeHeight: 256, resizeQuality: 'high' }));
   }
   // The sidecar decides what she wears, since "automatic" follows the calendar.
+  // ---- 30fps transparent VP9 WebM motion player (streamed from E:\ai_chan_pack, 0 C-drive copy) ---
+  const VIDEO_CACHE_MAX = 8;
+  const videoCache = new Map(), pendingVideos = new Map();
+  let activeClip = null, wantedClip = null, webmReady = false, webmBlocked = false, webmUseDataUrl = false;
+  let webmOneShot = null, webmOneShotUntil = 0, webmIdleSwapAt = 0, webmIdleAlt = false, wasSleepingWebm = false;
+
+  function requestVideo(clip) {
+    if (videoCache.has(clip)) {
+      const hitEntry = videoCache.get(clip);
+      videoCache.delete(clip);
+      videoCache.set(clip, hitEntry);
+      return Promise.resolve(hitEntry);
+    }
+    if (pendingVideos.has(clip)) return pendingVideos.get(clip).promise;
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    pendingVideos.set(clip, { promise, resolve });
+    send({ type: 'video', name: clip });
+    return promise;
+  }
+
+  function receiveVideo(clip, base64) {
+    const wait = pendingVideos.get(clip);
+    pendingVideos.delete(clip);
+    if (!base64) { wait?.resolve(null); return; }
+    let entry = null;
+    try {
+      const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'video/webm' }));
+      entry = { blobUrl, dataUrl: `data:video/webm;base64,${base64}` };
+      videoCache.set(clip, entry);
+      if (videoCache.size > VIDEO_CACHE_MAX) {
+        const oldestKey = videoCache.keys().next().value;
+        if (oldestKey && oldestKey !== activeClip && oldestKey !== wantedClip) {
+          const old = videoCache.get(oldestKey);
+          if (old?.blobUrl) try { URL.revokeObjectURL(old.blobUrl); } catch {}
+          videoCache.delete(oldestKey);
+        }
+      }
+    } catch {}
+    wait?.resolve(entry);
+  }
+
+  function playWebmOneShot(clip, ms) {
+    webmOneShot = clip;
+    webmOneShotUntil = performance.now() + ms;
+  }
+
+  function chooseWebmClip(activeState, now) {
+    if (dragging && dragging.moved) {
+      return now - dragging.at < 580 ? 'throw_start' : 'throw_loop';
+    }
+    if (webmOneShot && now < webmOneShotUntil) return webmOneShot;
+    webmOneShot = null;
+    if (activeState === 'sleeping') {
+      if (!wasSleepingWebm) { wasSleepingWebm = true; playWebmOneShot('sleep_enter', 1200); return 'sleep_enter'; }
+      return 'sleep_loop';
+    }
+    if (wasSleepingWebm) {
+      wasSleepingWebm = false;
+      playWebmOneShot('wake', 1250);
+      return 'wake';
+    }
+    if (Math.abs(vx) > 22 && (!docked && (roamState === 'move' || roamState === 'park'))) {
+      return vx >= 0 ? 'move_right' : 'move_left';
+    }
+    if (['writing', 'running', 'busy', 'swamped'].includes(activeState)) return 'working';
+    if (['reading', 'searching'].includes(activeState)) return 'reviewing';
+    if (['thinking', 'deepthink', 'compacting'].includes(activeState)) return 'serious';
+    if (['asking', 'listening', 'delegating'].includes(activeState)) return 'waiting';
+    if (['oops', 'tired', 'exhausted'].includes(activeState)) return 'fail';
+    if (['petted', 'pat', 'coaxed', 'forgiven'].includes(activeState)) return 'shy';
+    if (['gift', 'proud'].includes(activeState)) return 'starry';
+    if (['happy', 'hum', 'resetSoon'].includes(activeState)) return 'cheerful';
+    if (['annoyed'].includes(activeState)) return 'exasperated';
+    if (['puffed', 'redhot', 'sulk'].includes(activeState)) return 'angry';
+    if (['surprised', 'dizzy'].includes(activeState)) return 'frightened';
+    if (String(activeState).startsWith('greet_')) return 'wave';
+    if (now > webmIdleSwapAt) {
+      webmIdleAlt = !webmIdleAlt;
+      webmIdleSwapAt = now + (webmIdleAlt ? 5200 : 15000);
+    }
+    return webmIdleAlt ? 'look' : 'idle';
+  }
+
+  function syncWebmClip(clip) {
+    if (!clip || wantedClip === clip || webmBlocked) return;
+    wantedClip = clip;
+    requestVideo(clip).then(entry => {
+      if (!entry || wantedClip !== clip || !running) return;
+      const src = webmUseDataUrl ? entry.dataUrl : entry.blobUrl;
+      if (webmLayer.src !== src) {
+        webmLayer.onerror = () => {
+          if (!webmUseDataUrl && entry.dataUrl) {
+            webmUseDataUrl = true;
+            webmLayer.src = entry.dataUrl;
+            webmLayer.play().catch(() => {});
+          } else {
+            webmBlocked = true;
+            webmReady = false;
+            webmLayer.classList.remove('active');
+            glCanvas.style.opacity = '1';
+          }
+        };
+        webmLayer.onloadeddata = () => {
+          if (outfit === 'live_webm' && !docked) {
+            webmReady = true;
+            webmLayer.classList.add('active');
+            glCanvas.style.opacity = '0';
+            hit.style.clipPath = 'inset(6% 17% 2% 17% round 36%)';
+          }
+        };
+        webmLayer.src = src;
+      }
+      activeClip = clip;
+      webmLayer.play().catch(() => {});
+    });
+  }
+
+  function setWebmVisible(show) {
+    if (!show) {
+      if (webmLayer.classList.contains('active') || webmReady) {
+        webmReady = false;
+        wantedClip = null;
+        webmLayer.classList.remove('active');
+        webmLayer.pause();
+        glCanvas.style.opacity = '1';
+        if (current) hit.style.clipPath = current.clipPath;
+      }
+      return;
+    }
+    if (webmReady) {
+      webmLayer.classList.add('active');
+      glCanvas.style.opacity = '0';
+      hit.style.clipPath = 'inset(6% 17% 2% 17% round 36%)';
+    }
+  }
+
   function wear(next) {
     if (!next || next === outfit) return;
     outfit = next;
+    showcaseUntil = performance.now() + 14000;
     animator.setMood({ outfit });
+    if (outfit !== 'live_webm') setWebmVisible(false);
+    else { wantedClip = null; syncWebmClip('idle'); }
     const target = wantedPose || 'idle';
     wantedPose = null;
     usePose(target);
@@ -226,7 +373,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
       current = pose;
       // Her clickable outline follows the pose. The browser does the hit-testing, so it works
       // even where a plugin's iframe would swallow the page's own pointer events.
-      hit.style.clipPath = pose.clipPath;
+      if (!(outfit === 'live_webm' && webmReady && !docked)) hit.style.clipPath = pose.clipPath;
       fade = previous ? 0 : 1;
       fadeStart = performance.now();
       if (previous) animator.play('pop');
@@ -296,6 +443,10 @@ HAGEMI.boot = async function boot(send, options = {}) {
     hit.style.top = `${MARGIN * scale}px`;
     hit.style.width = `${STAGE.w * scale}px`;
     hit.style.height = `${spriteH}px`;
+    webmLayer.style.left = `${(MARGIN + (STAGE.w - 576) / 2) * scale}px`;
+    webmLayer.style.top = `${(MARGIN + (STAGE.h - 624)) * scale}px`;
+    webmLayer.style.width = `${576 * scale}px`;
+    webmLayer.style.height = `${624 * scale}px`;
     rig.resize(pixelW, pixelH);
     fx.resize(pixelW, pixelH);
     keepInBounds();
@@ -491,7 +642,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     item('💬', t('chat_menu', 'Chat with Hagemi…'), () => openChat('chat'), { lead: true });
     item('🗨️', t('talk', 'Say something'), () => send({ type: 'talk' }));
     item('🤚', t('pat', 'Pat her head'), () => petted());
-    item('🪐', t('roam_mode', '反重力漂浮 / 爬墙玩'), () => {
+    item('🪐', t('roam_mode', '任务时反重力游泳'), () => {
       roamOn = !roamOn;
       roamTarget = null;
       roamState = 'wait';
@@ -504,20 +655,42 @@ HAGEMI.boot = async function boot(send, options = {}) {
       }
     }, { checked: roamOn });
     item('💕', t('pep_talk', '夸夸我 / 撒娇'), () => {
-      const sweet = [
-        '主人今天也超级棒喵！辛苦啦，摸摸头～',
-        '不管代码多难，有哈基米一直陪着你呢 ✨',
-        '歇一小会儿吧主人，你已经做得比昨天更好了！',
-        '偷偷告诉你：你认真专注的样子超帅的喵 💕',
-        '别焦虑啦，一步一步来，我一直在旁边给你加油！',
+      const hour = new Date().getHours();
+      const curOutfit = settings.outfit === 'auto' ? outfit : (settings.outfit || outfit);
+      const general = [
+        '你来啦……今天的心情，会是什么颜色？不管什么颜色，哈基米都最喜欢你喵 ✨',
+        '主人今天也超级棒喵！代码写得又稳又漂亮，快来让我蹭蹭～ 💕',
+        '偷偷观察你好久啦，你认真思考的样子真的在发光呢 ✨',
+        '累了就深呼吸伸个懒腰吧，不管多难的 Bug 都会被主人轻松拿下的！',
+        '彩虹屁时间到：全宇宙最聪明、最有审美的主人就在我眼前喵 💖',
+        '一步一步来就好啦，我一直在这里安安静静陪着你呢～',
       ];
-      const msg = sweet[(Math.random() * sweet.length) | 0];
-      animator.override('pat', 3200);
-      fx.burst('hearts', STAGE.cx, 260, 10);
-      showBubble(msg, { ms: 5200 });
+      const byOutfit = {
+        live_webm: ['满帧活力的哈基米来给主人充电啦！今天也要元气满满喵 ⚡', '看到我为你转圈招手了吗？主人永远是最棒的 ✨'],
+        custom_chibi_astro: ['呼叫主人！反重力宇航员哈基米报告：你今天帅出银河系啦 🚀✨', '失重漂浮中～但我的目光永远被主人的引力牢牢吸住喵 🪐'],
+        custom_hanfu: ['星河入梦，锦衣相伴～公子/主人今日风采卓绝喵 🏮✨', '执子之手陪你写代码，愿今晚每一行都顺遂无忧～'],
+        custom_gown: ['特意换上银河晚礼服来见你……今晚的主角永远是主人 ✨', '星纱闪烁都不及你敲出漂亮架构时的眼神迷人喵 💖'],
+        custom_tech: ['极客猫娘已上线！这波逻辑思路太丝滑了，给你疯狂打 Call 💻✨', '戴上猫耳耳机陪你结对编程，效率加成 +100% 喵！'],
+        custom_chibi_pajama: ['抱紧小星星抱枕～不要给自己太大压力，慢慢来就很棒了 🌙', '软乎乎的睡衣哈基米提醒你：忙完这阵一定要好好休息哦 💕'],
+        custom_chibi_maid: ['主人辛苦啦～特调热可可已经端好，喝一口暖暖心吧 ☕💕', '女仆哈基米随时待命！今天的进度已经超棒啦～'],
+      };
+      const timePool = hour >= 23 || hour < 5
+        ? ['这么晚还在坚持呀……心疼主人，忙完这一小段就早点睡好不好喵 🌙💕', '夜深啦，星光和我都在陪你，但身体最重要哦～']
+        : hour < 11
+          ? ['早安喵！新的一天，主人的灵感一定像星光一样哗哗冒出来 ☀️✨']
+          : [];
+      const pool = [...general, ...(byOutfit[curOutfit] || []), ...timePool];
+      const msg = pool[(Math.random() * pool.length) | 0];
+      showcaseUntil = performance.now() + 14000;
+      if (autoDocked) { docked = null; autoDocked = false; }
+      animator.override('pat', 3400);
+      playWebmOneShot('starry', 3200);
+      fx.burst('hearts', STAGE.cx, 260, 11);
+      showBubble(msg, { ms: 5600 });
     });
     item('👗', t('random_outfit', '随机换装'), () => {
       const pool = [
+        ...(HAGEMI.motionPack ? [['live_webm', '🎬 30fps 真动效模式']] : []),
         ['default', '日常装'],
         ['winter', '贺岁冬装'],
         ['custom_spring', '🌸 春季装（御姐）'],
@@ -544,10 +717,13 @@ HAGEMI.boot = async function boot(send, options = {}) {
         ['fest_halloween', '万圣节装'],
       ].filter(([id]) => id !== (settings.outfit || outfit));
       const [nextId, nextLabel] = pool[(Math.random() * pool.length) | 0];
+      showcaseUntil = performance.now() + 16000;
+      if (autoDocked) { docked = null; autoDocked = false; }
       patch({ outfit: nextId });
       animator.play('hop');
-      fx.burst('sparkles', STAGE.cx, 260, 12);
-      showBubble(`锵锵～换上「${nextLabel}」啦！好看吗喵 ✨`, { ms: 4200 });
+      playWebmOneShot('jump', 1500);
+      fx.burst('sparkles', STAGE.cx, 260, 14);
+      showBubble(`锵锵～换上「${nextLabel}」啦！好看吗喵 ✨`, { ms: 4400 });
     });
     item('💰', t('check_balance', 'Check quota & balance…'), () => openBalancePanel(true));
     divider();
@@ -953,6 +1129,7 @@ HAGEMI.boot = async function boot(send, options = {}) {
     field(ui.followCursor || 'Watch the cursor', check(s.followCursor, value => patch({ followCursor: value })));
     field(ui.outfit || 'Outfit', select(s.outfit || 'auto', [
       ['auto', ui.outfit_auto],
+      ...(HAGEMI.motionPack ? [['live_webm', ui.outfit_live_webm || '🎬 30fps 真动效模式']] : []),
       ['default', ui.outfit_default],
       ['winter', ui.outfit_winter],
       ['custom_spring', ui.outfit_custom_spring || '🌸 春季装（御姐）'],
@@ -977,7 +1154,20 @@ HAGEMI.boot = async function boot(send, options = {}) {
       ['fest_midautumn', ui.outfit_fest_midautumn || '中秋装'],
       ['fest_national', ui.outfit_fest_national || '国庆装'],
       ['fest_halloween', ui.outfit_fest_halloween || '万圣节装'],
-    ], value => patch({ outfit: value })));
+    ], value => {
+      showcaseUntil = performance.now() + 16000;
+      if (autoDocked) { docked = null; autoDocked = false; }
+      patch({ outfit: value });
+    }));
+    field(ui.restMode || '空闲待命位置', select(s.restMode || 'home', [
+      ['home', ui.restMode_home || '回到我放的位置'],
+      ['edge', ui.restMode_edge || '贴边探头（零遮挡）'],
+      ['corner', ui.restMode_corner || '右下角安静角落'],
+    ], value => {
+      if (autoDocked && value !== 'edge') { docked = null; autoDocked = false; }
+      roamState = 'wait';
+      patch({ restMode: value });
+    }));
     field(ui.theme || 'Theme', select(s.theme || 'auto', [['auto', ui.theme_auto || 'Auto'], ['light', ui.theme_light || 'Light'], ['dark', ui.theme_dark || 'Dark']], value => patch({ theme: value })));
     field(ui.quotaHoverDelayMs || 'Quota hover delay (ms, 0 = instant)', number(s.quotaHoverDelayMs, 0, 10000, value => patch({ quotaHoverDelayMs: value })));
     field(ui.eyeCareMin || 'Eye-care reminder', select(String(s.eyeCareMin ?? 0), [['0', ui.eyeCare_0 || 'Off'], ['15', ui.eyeCare_15 || 'Every 15 min'], ['30', ui.eyeCare_30 || 'Every 30 min']], value => patch({ eyeCareMin: Number(value) })));
@@ -1719,16 +1909,24 @@ HAGEMI.boot = async function boot(send, options = {}) {
     dragging = null;
     if (wasDrag) {
       animator.clearOverride('dragged');
+      playWebmOneShot('land_recover', 1100);
       if (shakeFlips >= 4) {
         animator.override('dizzy', 3200);
         send({ type: 'touch', kind: 'shaken' });
       } else if (x < spriteW * 0.2 || x > viewW() - spriteW * 0.2) {
         docked = x < spriteW * 0.2 ? 'left' : 'right';
+        autoDocked = false;
         vx = vy = 0;
         keepInBounds();
         savePosition();
-      } else if (Math.hypot(vx, vy) > 1100) {
-        animator.override('surprised', 700);
+      } else {
+        autoDocked = false;
+        if (viewW() > 40 && viewH() > 40) {
+          userHome = { x: clamp(x / viewW(), 0.08, 0.94), y: clamp(y / viewH(), 0.12, 0.92) };
+          try { localStorage.setItem('hagemi_user_home', JSON.stringify(userHome)); } catch {}
+        }
+        showcaseUntil = performance.now() + 10000;
+        if (Math.hypot(vx, vy) > 1100) animator.override('surprised', 700);
       }
       shakeFlips = 0;
     } else if (now - heldAt < 400) {
@@ -1838,6 +2036,14 @@ HAGEMI.boot = async function boot(send, options = {}) {
   let roamSpeed = 58;
   let roamPeekSide = null;
   let swimFlip = 1, swimAngle = 0;
+  let autoDocked = false, showcaseUntil = 0, wasBusyRoam = false;
+  let userHome = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('hagemi_user_home') || 'null');
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) return saved;
+    } catch {}
+    return null;
+  })();
   const BUSY_STATES = new Set(['thinking', 'deepthink', 'reading', 'writing', 'running', 'searching', 'delegating', 'busy', 'swamped']);
 
   function pickRoamAction() {
@@ -1879,6 +2085,23 @@ HAGEMI.boot = async function boot(send, options = {}) {
     clock += dt;
     if (!anchor) settle();
 
+    const busyNow = BUSY_STATES.has(animator.state);
+    if (busyNow && autoDocked && roamOn && !dragging) {
+      docked = null;
+      autoDocked = false;
+      x = clamp(x, spriteW * 0.35, Math.max(spriteW * 0.35, viewW() - spriteW * 0.35));
+      roamState = 'wait';
+      roamTimer = 0.25;
+      animator.play('hop');
+      fx.burst('sparkles', STAGE.cx, 260, 8);
+    }
+    if (wasBusyRoam && !busyNow && !dragging) {
+      fx.burst('sparkles', STAGE.cx, 250, 10);
+      animator.play('hop');
+      playWebmOneShot('cheerful', 2200);
+    }
+    wasBusyRoam = busyNow;
+
     if (dragging && dragging.moved) {
       const goalX = dragging.px - dragging.offsetX, goalY = dragging.py - dragging.offsetY;
       const nextX = lerp(x, goalX, 1 - Math.exp(-dt * 24)), nextY = lerp(y, goalY, 1 - Math.exp(-dt * 24));
@@ -1891,15 +2114,62 @@ HAGEMI.boot = async function boot(send, options = {}) {
       if (Math.abs(vx) > 700 && sign && sign !== shakeSign) { shakeSign = sign; shakeFlips++; shakeClock = 0; }
       if (shakeClock > 0.6) shakeFlips = 0;
     } else if (!dragging && !docked && roamOn && !sulking && !speech && Math.hypot(vx, vy) < 130) {
-      const busy = BUSY_STATES.has(animator.state);
-      if (roamState === 'peek' && roamPeekSide) {
+      const busy = busyNow;
+      if (!busy) {
+        // Showcase grace period right after switching outfits / pep-talk / manual drop: stand still & upright right here!
+        if (now < showcaseUntil) {
+          vx = lerp(vx, 0, 1 - Math.exp(-dt * 10));
+          vy = lerp(vy, 0, 1 - Math.exp(-dt * 10));
+        } else {
+          const mode = settings.restMode || 'home';
+          const vw = viewW(), vh = viewH();
+          const defX = vw - spriteW * 0.42, defY = vh - spriteH * 0.46;
+          let parkX = defX, parkY = defY, toEdge = null;
+          if (mode === 'edge' && home === 'window') {
+            toEdge = x < vw * 0.42 ? 'left' : 'right';
+            parkX = toEdge === 'left' ? 6 : vw - 6;
+            parkY = clamp(userHome ? userHome.y * vh : y, spriteH * 0.32, Math.max(spriteH * 0.32, vh - spriteH * 0.32));
+          } else if (mode === 'home' && userHome) {
+            parkX = clamp(userHome.x * vw, spriteW * 0.26, Math.max(spriteW * 0.26, vw - spriteW * 0.26));
+            parkY = clamp(userHome.y * vh, spriteH * 0.24, Math.max(spriteH * 0.24, vh - spriteH * 0.24));
+          }
+          const pdx = parkX - x, pdy = parkY - y;
+          const pdist = Math.hypot(pdx, pdy);
+          if (roamState !== 'parked' || pdist > 24) {
+            if (pdist > 16) {
+              roamState = 'park';
+              roamPeekSide = null;
+              roamTarget = null;
+              const parkSpeed = Math.min(185, Math.max(68, pdist * 1.45));
+              vx = lerp(vx, (pdx / pdist) * parkSpeed, 1 - Math.exp(-dt * 6));
+              vy = lerp(vy, (pdy / pdist) * parkSpeed, 1 - Math.exp(-dt * 6));
+              x += vx * dt;
+              y += vy * dt;
+            } else {
+              roamState = 'parked';
+              roamPeekSide = null;
+              roamTarget = null;
+              vx = 0;
+              vy = 0;
+              if (toEdge) {
+                docked = toEdge;
+                autoDocked = true;
+                keepInBounds();
+              }
+            }
+          } else {
+            vx = 0;
+            vy = 0;
+          }
+        }
+      } else if (roamState === 'peek' && roamPeekSide) {
         roamTimer -= dt;
         vx = lerp(vx, 0, 1 - Math.exp(-dt * 12));
         vy = 0;
         animator.override(`dock${roamPeekSide === 'left' ? 'Left' : 'Right'}Peek`, 900);
         if (roamTimer <= 0) {
           roamState = 'wait';
-          roamTimer = busy ? 0.6 : 1.5;
+          roamTimer = 0.6;
           roamPeekSide = null;
           roamTarget = null;
         }
@@ -1911,34 +2181,33 @@ HAGEMI.boot = async function boot(send, options = {}) {
           vy = 0;
           if (roamTarget.isPeek) {
             roamState = 'peek';
-            roamTimer = rand(3.5, 6.5);
+            roamTimer = rand(3.0, 5.5);
             fx.burst('sparkles', STAGE.cx, 250, 5);
           } else {
             roamState = 'wait';
-            roamTimer = busy ? rand(1.4, 2.8) : rand(2.2, 4.0);
-            const r = Math.random();
-            if (r < 0.28) { animator.play('hop'); fx.burst('sparkles', STAGE.cx, 260, 6); }
-            else if (r < 0.5 && !busy) { animator.override('hum', 3200); fx.burst('notes', STAGE.cx, 250, 4); }
+            roamTimer = rand(1.4, 2.8);
+            if (Math.random() < 0.28) { animator.play('hop'); playWebmOneShot('jump', 1300); fx.burst('sparkles', STAGE.cx, 260, 6); }
           }
           roamTarget = null;
         } else {
           // Curved swimming velocity: base vector + gentle perpendicular sine arc
           const nx = dx / dist, ny = dy / dist;
-          const wave = Math.sin(clock * 2.4) * Math.min(48, dist * 0.25);
+          const isWebm = outfit === 'live_webm' && webmReady;
+          const wave = Math.sin(clock * 2.1) * Math.min(isWebm ? 22 : 44, dist * 0.22);
           const wantVx = nx * roamSpeed - ny * wave;
-          const wantVy = ny * roamSpeed + nx * wave;
-          vx = lerp(vx, wantVx, 1 - Math.exp(-dt * 6.5));
-          vy = lerp(vy, wantVy, 1 - Math.exp(-dt * 6.5));
+          const wantVy = (ny * roamSpeed + nx * wave) * (isWebm ? 0.65 : 1);
+          vx = lerp(vx, wantVx, 1 - Math.exp(-dt * 6));
+          vy = lerp(vy, wantVy, 1 - Math.exp(-dt * 6));
           x += vx * dt;
           y += vy * dt;
-          // Rich zero-gravity starlight trail sparkles while swimming
-          if (Math.random() < dt * 7.5) fx.burst('sparkles', STAGE.cx, 280, 1);
-          // Keep winter chair/idle poses intact so she can swim around on her cozy chair!
-          if (!HAGEMI.STATES[animator.state]?.keepPose && !busy && outfit !== 'winter' && animator.state !== 'float') {
+          // Iridescent zero-G micro-bubble & 4-point stardust wake trailing opposite her swim vector
+          if (Math.random() < dt * 9.5) fx.swimWake(vx, vy);
+          if (!HAGEMI.STATES[animator.state]?.keepPose && !busy && outfit !== 'winter' && outfit !== 'live_webm' && animator.state !== 'float') {
             animator.override('float', 1400);
           }
         }
       } else {
+        roamState = 'wait';
         roamTimer -= dt;
         vx = lerp(vx, 0, 1 - Math.exp(-dt * 10));
         vy = lerp(vy, 0, 1 - Math.exp(-dt * 10));
@@ -1968,36 +2237,39 @@ HAGEMI.boot = async function boot(send, options = {}) {
     // A window dragged to a screen with another scale need not resize, so the scale is checked here.
     const ratio = window.devicePixelRatio || 1, snap = value => Math.round(value * ratio) / ratio;
     if (ratio !== screenRatio) applySize();
-    // Full shortest-arc clockwise / counter-clockwise 360° orientation toward travel vector (no scaleX squish).
+    // Graceful zero-gravity glide bank (never flips 180° upside-down like a stiff pointer!).
     const speed = Math.hypot(vx, vy);
-    const isDrifting = !dragging && !docked && roamOn && roamState === 'move' && speed > 12;
-    const isIdleFloat = !dragging && !docked && roamOn && roamState === 'wait';
-    const onChair = outfit === 'winter' && !BUSY_STATES.has(animator.state);
+    const isWebmActive = outfit === 'live_webm' && !webmBlocked && !docked;
+    const isDrifting = !dragging && !docked && roamOn && (roamState === 'move' || roamState === 'park') && speed > 12;
+    const isIdleFloat = !dragging && !docked && roamOn && roamState === 'wait' && busyNow;
+    const onChair = outfit === 'winter' && !busyNow;
     const floatY = isDrifting
-      ? Math.sin(clock * 2.2) * 8
+      ? Math.sin(clock * 2.0) * (isWebmActive ? 4 : 9)
       : isIdleFloat
-        ? Math.sin(clock * 1.4) * 6
+        ? Math.sin(clock * 1.35) * 5.5
         : 0;
     let targetAngle = 0;
     if (isDrifting) {
-      // Head (top of sprite) points along the velocity vector: 0°=up, +90°=right, ±180°=down, -90°=left.
-      const headingDeg = (Math.atan2(vy, vx) * 180) / Math.PI + 90;
-      const swimWiggle = Math.sin(clock * 3.2) * 5;
-      if (onChair) {
-        // Chair tilts dramatically along the glide without flipping fully upside down
-        targetAngle = clamp(((headingDeg + 180) % 360 + 360) % 360 - 180, -60, 60) + swimWiggle * 0.5;
+      if (isWebmActive) {
+        // 30fps move-left/move-right WebM already animates full directional stride; add only a whisper of zero-G bank.
+        targetAngle = clamp(vx / 150, -1, 1) * 4.5;
       } else {
-        targetAngle = headingDeg + swimWiggle;
+        const horiz = clamp(vx / 135, -1, 1);
+        const vert = clamp(vy / 150, -1, 1);
+        const swimWave = Math.sin(clock * 2.3) * 3.2;
+        // Graceful mermaid/astronaut bank: leans smoothly forward into left/right & diagonal glides (±34° max)
+        const bank = horiz * (22 + Math.abs(vert) * 9) + (horiz >= 0 ? 1 : -1) * vert * 5;
+        targetAngle = onChair
+          ? clamp(bank * 0.58, -19, 19) + swimWave * 0.45
+          : clamp(bank, -34, 34) + swimWave;
       }
-    } else if (isIdleFloat) {
-      targetAngle = Math.sin(clock * 1.0) * 3.5;
+    } else if (isIdleFloat && !isWebmActive) {
+      targetAngle = Math.sin(clock * 0.95) * 3.0;
     } else {
       targetAngle = 0;
     }
-    // Shortest-arc delta interpolation so she rotates smoothly clockwise or counter-clockwise
-    let delta = ((targetAngle - swimAngle + 180) % 360 + 360) % 360 - 180;
-    swimAngle += delta * (1 - Math.exp(-dt * (isDrifting ? 6.5 : 4.5)));
-    stage.style.transformOrigin = '50% 50%';
+    swimAngle = lerp(swimAngle, targetAngle, 1 - Math.exp(-dt * (isDrifting ? 5.8 : 5.0)));
+    stage.style.transformOrigin = '50% 55%';
     stage.style.transform = `translate3d(${snap(x - (STAGE.w / 2 + MARGIN) * scale)}px, ${snap(y + floatY - (STAGE.h / 2 + MARGIN) * scale)}px, 0) rotate(${swimAngle.toFixed(2)}deg)`;
 
     // Persist where she was left, once she has settled.
@@ -2020,6 +2292,25 @@ HAGEMI.boot = async function boot(send, options = {}) {
     const frameData = animator.update(dt, clock, { vx, vy });
     const { P } = frameData;
     usePose(frameData.poseName);
+
+    // Sync 30fps transparent WebM motion pack if selected; otherwise drive full WebGL2 skeletal swimming!
+    if (isWebmActive) {
+      setWebmVisible(true);
+      syncWebmClip(chooseWebmClip(frameData.activeName, now));
+    } else {
+      setWebmVisible(false);
+      if (isDrifting) {
+        // Eyes & head lead the turn, long hair billows weightlessly, legs gently flutter-kick!
+        const leadX = clamp(vx / 115, -1, 1), leadY = clamp(vy / 125, -0.85, 0.85);
+        P.lookX = lerp(P.lookX, leadX, 0.72);
+        P.lookY = lerp(P.lookY, leadY, 0.65);
+        P.head += leadX * 0.055;
+        P.lean = clamp(P.lean + leadX * 0.06, -0.28, 0.28);
+        P.hairLift = Math.max(P.hairLift, 0.52);
+        P.hairWave = Math.max(P.hairWave, 3.6);
+        if (!onChair) P.kick = Math.max(P.kick, 3.8 + clamp(speed / 95, 0, 2.4));
+      }
+    }
 
     // She watches the cursor when it is active, the keyboard while you type.
     if (settings.followCursor) {
@@ -2080,6 +2371,11 @@ HAGEMI.boot = async function boot(send, options = {}) {
     abort.abort();
     rig.destroy();
     fx.clear();
+    try { webmLayer.pause(); webmLayer.removeAttribute('src'); webmLayer.load(); } catch {}
+    for (const entry of videoCache.values()) {
+      if (entry?.blobUrl) try { URL.revokeObjectURL(entry.blobUrl); } catch {}
+    }
+    videoCache.clear();
     host.remove();
     if (desk) { desk.setInteractive(false); desk.setFocus(false); }
   }
@@ -2120,6 +2416,9 @@ HAGEMI.boot = async function boot(send, options = {}) {
         break;
       case 'art':
         receiveArt(message.name, message.data);
+        break;
+      case 'video':
+        receiveVideo(message.name, message.data);
         break;
       case 'update':
         updateState = message.update || updateState;

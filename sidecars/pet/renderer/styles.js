@@ -5,6 +5,8 @@ HAGEMI.css = `
 :host([data-theme="dark"]) { color-scheme: dark; }
 .stage { position: fixed; left: 0; top: 0; pointer-events: none; will-change: transform; }
 .layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.webm-layer { position: absolute; pointer-events: none; object-fit: contain; opacity: 0; visibility: hidden; transition: opacity 0.14s ease; }
+.webm-layer.active { opacity: 1; visibility: visible; }
 /* Clipped to her outline (rig.js), so clicks anywhere else pass straight through to the app. */
 .hit { position: absolute; pointer-events: auto; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; clip-path: polygon(0 0, 0 0, 0 0); }
 .hit:active { cursor: grabbing; }

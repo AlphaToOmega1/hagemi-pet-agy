@@ -279,21 +279,24 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
   function landmarksFor(info, width) {
     const eyes = info.eyes || [[width / 2 - 50, 240], [width / 2 + 50, 240]];
     const mx = (eyes[0][0] + eyes[1][0]) / 2, my = (eyes[0][1] + eyes[1][1]) / 2;
-    const gap = Math.max(50, Math.hypot(eyes[1][0] - eyes[0][0], eyes[1][1] - eyes[0][1]));
+    const minGap = info.proportion === 'mature' ? 24 : 50;
+    const gap = Math.max(minGap, Math.hypot(eyes[1][0] - eyes[0][0], eyes[1][1] - eyes[0][1]));
     const ux = (eyes[1][0] - eyes[0][0]) / gap, uy = (eyes[1][1] - eyes[0][1]) / gap;
     const neck = [mx - uy * gap * 0.78, my + ux * gap * 0.78];
     const crown = [mx + uy * gap * 0.5, my - ux * gap * 0.5];
-    return { mx, my, gap, neck, crown, earL: info.earL, earR: info.earR, ahoge: info.ahoge, tail: info.tail || null };
+    return { mx, my, gap, neck, crown, earL: info.earL, earR: info.earR, ahoge: info.ahoge, tail: info.tail || null, mature: info.proportion === 'mature' };
   }
 
   function bindWeights(rest, n, L) {
     const channel = () => new Float32Array(n);
     const W = { head: channel(), face: channel(), back: channel(), earL: channel(), earR: channel(), ahoge: channel(), hairL: channel(), hairR: channel(), skirt: channel(), legL: channel(), legR: channel(), chest: channel(), spine: channel() };
-    const { mx, my, gap, neck, crown } = L;
+    const { mx, my, gap, neck, crown, mature } = L;
     const earPivot = tip => (tip ? [tip[0] + (crown[0] - tip[0]) * 0.44, tip[1] + (crown[1] - tip[1]) * 0.44] : null);
     L.earPivotL = earPivot(L.earL);
     L.earPivotR = earPivot(L.earR);
-    L.ahogeRoot = L.ahoge ? [L.ahoge[0], L.ahoge[1] + 58] : null;
+    const ahogeLen = mature ? Math.max(24, gap * 0.95) : 58;
+    L.ahogeRoot = L.ahoge ? [L.ahoge[0], L.ahoge[1] + ahogeLen] : null;
+    L.waistY = mature ? 310 : 490;
     const axis = (x, y, px, py, tx, ty, near, far, half) => {
       const dx = tx - px, dy = ty - py, len = Math.hypot(dx, dy) || 1, ax = dx / len, ay = dy / len;
       const qx = x - px, qy = y - py, t = (qx * ax + qy * ay) / len, perp = Math.abs(qx * -ay + qy * ax);
@@ -301,21 +304,34 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
     };
     for (let i = 0; i < n; i++) {
       const x = rest[i * 2], y = rest[i * 2 + 1];
-      W.head[i] = 1 - smooth(neck[1] - 22, neck[1] + 23 + 0.22 * Math.abs(x - neck[0]), y);
+      const neckBand = mature ? gap * 0.42 : 22;
+      W.head[i] = 1 - smooth(neck[1] - neckBand, neck[1] + neckBand + 0.22 * Math.abs(x - neck[0]), y);
       W.face[i] = gauss(x, y, mx, my + gap * 0.1, gap, gap * 0.66);
-      W.back[i] = smooth(gap * 1.25, gap * 1.95, Math.hypot(x - crown[0], y - crown[1])) * smooth(neck[1] + 8, neck[1] - 85, y);
+      W.back[i] = smooth(gap * 1.25, gap * 1.95, Math.hypot(x - crown[0], y - crown[1])) * smooth(neck[1] + 8, neck[1] - (mature ? gap * 1.8 : 85), y);
       if (L.earL) W.earL[i] = axis(x, y, L.earPivotL[0], L.earPivotL[1], L.earL[0], L.earL[1], -0.1, 0.55, gap * 0.48);
       if (L.earR) W.earR[i] = axis(x, y, L.earPivotR[0], L.earPivotR[1], L.earR[0], L.earR[1], -0.1, 0.55, gap * 0.48);
-      if (L.ahoge && y < L.ahogeRoot[1] + 2 && Math.abs(x - L.ahoge[0]) < 56) W.ahoge[i] = smooth(4, 60, Math.hypot(x - L.ahogeRoot[0], y - L.ahogeRoot[1]));
-      const torso = gauss(x, y, mx, neck[1] + 100, gap * 0.95, gap * 1.1);
-      W.hairL[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx - gap * 0.42, mx - gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
-      W.hairR[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx + gap * 0.42, mx + gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
-      W.skirt[i] = smooth(430, 515, y) * smooth(575, 530, y);
-      const legs = smooth(505, 600, y);
-      W.legL[i] = x < mx ? legs : 0;
-      W.legR[i] = x >= mx ? legs : 0;
-      W.chest[i] = gauss(x, y, mx, neck[1] + 65, gap * 0.8, gap * 0.52);
-      W.spine[i] = smooth(495, 360, y);
+      if (L.ahoge && y < L.ahogeRoot[1] + 2 && Math.abs(x - L.ahoge[0]) < ahogeLen) W.ahoge[i] = smooth(3, ahogeLen, Math.hypot(x - L.ahogeRoot[0], y - L.ahogeRoot[1]));
+      if (mature) {
+        const torso = gauss(x, y, mx, neck[1] + gap * 2.1, gap * 1.25, gap * 2.4);
+        W.hairL[i] = smooth(neck[1] - gap * 1.6, neck[1] + gap * 1.4, y) * smooth(mx - gap * 0.45, mx - gap * 1.55, x) * (1 - torso * 0.85) * smooth(490, 410, y);
+        W.hairR[i] = smooth(neck[1] - gap * 1.6, neck[1] + gap * 1.4, y) * smooth(mx + gap * 0.45, mx + gap * 1.55, x) * (1 - torso * 0.85) * smooth(490, 410, y);
+        W.skirt[i] = smooth(250, 340, y) * smooth(475, 410, y);
+        const legs = smooth(370, 560, y);
+        W.legL[i] = x < mx ? legs : 0;
+        W.legR[i] = x >= mx ? legs : 0;
+        W.chest[i] = gauss(x, y, mx, neck[1] + gap * 1.45, gap * 0.95, gap * 0.72);
+        W.spine[i] = smooth(355, 210, y);
+      } else {
+        const torso = gauss(x, y, mx, neck[1] + 100, gap * 0.95, gap * 1.1);
+        W.hairL[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx - gap * 0.42, mx - gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
+        W.hairR[i] = smooth(neck[1] - 115, neck[1] + 85, y) * smooth(mx + gap * 0.42, mx + gap * 1.2, x) * (1 - torso) * smooth(560, 500, y);
+        W.skirt[i] = smooth(430, 515, y) * smooth(575, 530, y);
+        const legs = smooth(505, 600, y);
+        W.legL[i] = x < mx ? legs : 0;
+        W.legR[i] = x >= mx ? legs : 0;
+        W.chest[i] = gauss(x, y, mx, neck[1] + 65, gap * 0.8, gap * 0.52);
+        W.spine[i] = smooth(495, 360, y);
+      }
     }
     return W;
   }
@@ -355,7 +371,7 @@ HAGEMI.createRig = function createRig(canvas, onLost) {
         rotateAround(q, neck[0], neck[1], P.head * W.head[i]);
         q.y += W.head[i] * P.nod;
       }
-      if (W.spine[i]) rotateAround(q, mx, 490, P.lean * W.spine[i]);
+      if (W.spine[i]) rotateAround(q, mx, L.waistY || 490, P.lean * W.spine[i]);
       // Squash and stretch from the soles.
       q.x = mx + (q.x - mx) * (1 - P.squash * 0.55);
       q.y = height + (q.y - height) * (1 + P.squash);

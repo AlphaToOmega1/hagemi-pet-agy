@@ -20,7 +20,7 @@ import { hagemiPaths } from './lib/paths.mjs';
 import { buildPrompt, parseReply, scrub } from './lib/persona.mjs';
 import { formatBalanceError, formatBalanceSpeech, formatDuration, isResetSoon, levelForModel, parseQuota, quotaEvents, quotaRows, summarize } from './lib/quota.mjs';
 import { RemarkLog } from './lib/remarks.mjs';
-import { readArt, rendererSource } from './lib/renderer-source.mjs';
+import { readArt, readMotionVideo, rendererSource } from './lib/renderer-source.mjs';
 import { SettingsStore } from './lib/settings.mjs';
 import { agentsValue, SessionStats, sessionRows } from './lib/stats.mjs';
 import { Updater, UPDATE_INTERVAL_MS } from './lib/updater.mjs';
@@ -93,6 +93,7 @@ const panel = panelPort ? new PanelServer({
     script: host => scripts[host] || scripts.pane,
     preload: () => { try { return readFileSync(preloadFile, 'utf8'); } catch { return ''; } },
     art: readArt,
+    video: readMotionVideo,
   },
 }) : null;
 const pets = {
@@ -640,6 +641,9 @@ function onPetMessage(message, from) {
     case 'art':
       pets.post(from, { t: 'art', name: message.name, data: readArt(message.name) });
       break;
+    case 'video':
+      pets.post(from, { t: 'video', name: message.name, data: readMotionVideo(message.name) });
+      break;
     case 'settings': {
       // The desktop window is switched on and off through desktopAction, so it can wave goodbye.
       const { desktopFloat, ...change } = message.patch || {};
@@ -690,7 +694,7 @@ function changeSettings(change) {
   const chatModelChanged = modelsChanged || customChanged;
   const balanceChanged = JSON.stringify(before.balance) !== JSON.stringify(after.balance);
   if (after.eyeCareMin !== before.eyeCareMin) lastEyeCareAt = Date.now();
-  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.theme !== before.theme || after.eyeCareMin !== before.eyeCareMin || balanceChanged) {
+  if (after.language !== before.language || modelsChanged || after.size !== before.size || after.customSizePx !== before.customSizePx || after.bubbleScale !== before.bubbleScale || after.outfit !== before.outfit || after.restMode !== before.restMode || after.theme !== before.theme || after.eyeCareMin !== before.eyeCareMin || balanceChanged) {
     pets.broadcast({ t: 'settings', settings: publicSettings(after), ui: ui() });
   }
   if (langChanged) refreshPanes();

@@ -170,6 +170,24 @@ HAGEMI.createFx = function createFx(backCanvas, frontCanvas) {
       ctx.arc(0, 0, p.size, 0, Math.PI * 2);
       ctx.fill();
     },
+    bubble(ctx, p) {
+      const r = p.size;
+      const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.08, 0, 0, r);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+      grad.addColorStop(0.55, 'rgba(182, 212, 255, 0.22)');
+      grad.addColorStop(1, 'rgba(196, 165, 255, 0.48)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = Math.max(1.1, r * 0.13);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.beginPath();
+      ctx.arc(-r * 0.34, -r * 0.34, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    },
   };
   const PALETTE = ['#b79cff', '#8fd8ff', '#ffb3d9', '#ffe08a', '#d4c4ff', '#a8f0e4'];
 
@@ -336,6 +354,34 @@ HAGEMI.createFx = function createFx(backCanvas, frontCanvas) {
   let zTimer = 0;
   return {
     burst(name, x, y, ...rest) { if (BURSTS[name]) BURSTS[name](x, y, ...rest); },
+    // Delicate zero-G wake: iridescent micro-bubbles & 4-point stardust trailing behind her glide.
+    swimWake(vx, vy) {
+      const speed = Math.hypot(vx, vy) || 1;
+      const bx = -vx / speed, by = -vy / speed;
+      const ox = STAGE.cx + bx * 75 + rand(-46, 46);
+      const oy = 390 + by * 75 + rand(-54, 54);
+      if (Math.random() < 0.52) {
+        emit('bubble', ox, oy, {
+          vx: bx * rand(18, 52) + rand(-16, 16),
+          vy: by * rand(18, 52) - rand(8, 28),
+          ttl: rand(0.85, 1.55),
+          size: rand(5.5, 12.5),
+          wobble: 14,
+          drag: 0.9,
+          front: Math.random() < 0.35,
+        });
+      } else {
+        emit('star', ox, oy, {
+          vx: bx * rand(16, 44) + rand(-18, 18),
+          vy: by * rand(16, 44) - rand(6, 22),
+          ttl: rand(0.7, 1.3),
+          size: rand(6.5, 13.5),
+          spin: rand(-3.5, 3.5),
+          drag: 0.85,
+          front: Math.random() < 0.45,
+        });
+      }
+    },
     setStash(value) {
       stash.target = value ? 1 : 0;
       if (value) { stash.level = clamp(value.level, 0, 1); stash.label = value.label || ''; }

@@ -11,6 +11,7 @@ export const DEFAULTS = Object.freeze({
   animation: 'balanced',
   followCursor: true,
   outfit: 'auto',
+  restMode: 'home',
   // Her bubble, menus, settings and chat: 'auto' follows the app's theme, or the system's.
   theme: 'auto',
   autoCheckUpdates: true,
@@ -161,7 +162,8 @@ export function sanitize(input = {}, base = DEFAULTS) {
     bubbleScale: Math.round(number(input.bubbleScale, 60, 180, base.bubbleScale)),
     animation: oneOf(input.animation, ['smooth', 'balanced', 'saver'], base.animation),
     followCursor: bool(input.followCursor, base.followCursor),
-    outfit: oneOf(input.outfit, ['auto', 'default', 'winter', 'custom_spring', 'custom_summer', 'custom_autumn', 'custom_winter', 'custom_tech', 'custom_gown', 'custom_hanfu', 'custom_chibi_spring', 'custom_chibi_summer', 'custom_chibi_autumn', 'custom_chibi_winter', 'custom_chibi_astro', 'custom_chibi_pajama', 'custom_chibi_maid', 'fest_christmas', 'fest_newyear', 'fest_spring', 'fest_lantern', 'fest_dragonboat', 'fest_midautumn', 'fest_national', 'fest_halloween'], base.outfit),
+    outfit: oneOf(input.outfit, ['auto', 'default', 'winter', 'live_webm', 'custom_spring', 'custom_summer', 'custom_autumn', 'custom_winter', 'custom_tech', 'custom_gown', 'custom_hanfu', 'custom_chibi_spring', 'custom_chibi_summer', 'custom_chibi_autumn', 'custom_chibi_winter', 'custom_chibi_astro', 'custom_chibi_pajama', 'custom_chibi_maid', 'fest_christmas', 'fest_newyear', 'fest_spring', 'fest_lantern', 'fest_dragonboat', 'fest_midautumn', 'fest_national', 'fest_halloween'], base.outfit),
+    restMode: oneOf(input.restMode, ['home', 'edge', 'corner'], base.restMode),
     theme: oneOf(input.theme, ['auto', 'light', 'dark'], base.theme),
     autoCheckUpdates: bool(input.autoCheckUpdates, base.autoCheckUpdates),
     autoInstallUpdates: bool(input.autoInstallUpdates, base.autoInstallUpdates),

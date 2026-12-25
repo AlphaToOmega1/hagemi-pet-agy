@@ -89,6 +89,10 @@ export class PanelServer {
         const data = this.files.art(url.searchParams.get('name'));
         return data ? reply(res, 200, 'text/plain; charset=utf-8', data, 'no-cache') : reply(res, 404, 'text/plain', '');
       }
+      if (url.pathname === '/video') {
+        const data = this.files.video?.(url.searchParams.get('name'));
+        return data ? reply(res, 200, 'text/plain; charset=utf-8', data, 'no-cache') : reply(res, 404, 'text/plain', '');
+      }
       return reply(res, 404, 'text/plain', 'not found');
     }
     if (req.method !== 'POST') return reply(res, 405, 'application/json', '{"error":"method not allowed"}');
@@ -250,6 +254,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
   const send = message => post('/send', { client, message }).then(response => response.text()).catch(() => {});
   const art = name => fetch(withToken('/art', 'name=' + encodeURIComponent(name)))
     .then(async response => { const data = await response.text(); return response.ok ? data : ''; }).catch(() => '');
+  const video = name => fetch(withToken('/video', 'name=' + encodeURIComponent(name)))
+    .then(async response => { const data = await response.text(); return response.ok ? data : ''; }).catch(() => '');
   const note = document.getElementById('note');
   const card = document.getElementById('card');
   const say = text => { note.textContent = text || ''; note.classList.toggle('show', !!text); };
@@ -263,6 +269,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
     try { message = JSON.parse(json); } catch { return; }
     if (message.type === 'art') {
       art(message.name).then(data => deliver({ t: 'art', name: message.name, data: data || null }));
+      return;
+    }
+    if (message.type === 'video') {
+      video(message.name).then(data => deliver({ t: 'video', name: message.name, data: data || null }));
       return;
     }
     send(message);
